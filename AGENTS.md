@@ -1,9 +1,10 @@
 # AGENTS.md
 
-Guidance for AI agents (and humans) working on zd-ccv-2.
+Guidance for AI agents (and humans) working on zd-lore.
 
 ## Project
-projname and a description of project
+zd-lore is a Rust + eframe/egui desktop application that views and
+edits SillyTavern and AICC lorebooks.
 
 ## README
 
