@@ -349,8 +349,20 @@ impl LoreApp {
                     .spacing([12.0, 2.0])
                     .show(ui, |ui| {
                         for (label, value) in rows {
-                            ui.label(RichText::new(label).weak());
-                            ui.add(egui::Label::new(value).wrap_mode(egui::TextWrapMode::Wrap));
+                            // Vertical-align-top cells: horizontal
+                            // layout anchored to the top of the row,
+                            // so labels line up with the first line
+                            // of multi-line values (e.g. wrapped
+                            // content).
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(label).weak())
+                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+                                ui.add(egui::Label::new(value).wrap_mode(egui::TextWrapMode::Wrap));
+                            });
                             ui.end_row();
                         }
                     });
