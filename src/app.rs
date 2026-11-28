@@ -641,12 +641,14 @@ fn section(ui: &mut egui::Ui, title: &'static str, body: impl FnOnce(&mut egui::
     });
 }
 
-/// The row label: weak text, on a single line, top-aligned (see
-/// detail_pane history: labels align with the first line of values).
+/// The row label: weak text, right-aligned in a fixed-width column so
+/// the values start on a clean vertical line.
 fn row_label(ui: &mut egui::Ui, label: &str) {
     ui.add_sized(
         [150.0, ui.spacing().interact_size.y],
-        Label::new(RichText::new(label).weak()).wrap_mode(egui::TextWrapMode::Extend),
+        Label::new(RichText::new(label).weak())
+            .wrap_mode(egui::TextWrapMode::Extend)
+            .halign(egui::Align::RIGHT),
     );
 }
 
@@ -902,36 +904,26 @@ fn tri_row_choice(
     result
 }
 
-/// Tri-state text row (see `tri_row_bool`).
-fn tri_row_text(
+/// An optional text row without a "use global" checkbox: an empty box
+/// means the field is absent. Returns `Some(new_value)` when it
+/// changed (an empty value clears the field), `None` otherwise.
+fn opt_text_row(
     ui: &mut egui::Ui,
     label: &'static str,
     current: Option<String>,
-    default: &str,
-    dirty: &mut bool,
-) -> Tri<String> {
-    let mut result = Tri::NoChange;
-    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-        row_label(ui, label);
-        let mut use_global = current.is_none();
-        if ui.checkbox(&mut use_global, "use global").changed() {
-            result = if use_global {
-                Tri::Cleared
-            } else {
-                Tri::Set(default.to_string())
-            };
-            *dirty = true;
-        }
-        if let Some(mut value) = current {
-            if ui.add(TextEdit::singleline(&mut value).desired_width(320.0)).changed() {
-                result = Tri::Set(value);
-                *dirty = true;
-            }
-        } else {
-            ui.label(RichText::new("(global)").weak());
-        }
-    });
-    result
+) -> Option<String> {
+    let mut text = current.unwrap_or_default();
+    let changed = ui
+        .with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            row_label(ui, label);
+            ui.add(TextEdit::singleline(&mut text).desired_width(320.0)).changed()
+        })
+        .inner;
+    if changed {
+        Some(if text.is_empty() { String::new() } else { text })
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1016,25 +1008,6 @@ fn apply_tri_int(
     extensions: &mut CharacterExtensions,
     set: impl FnOnce(&mut CharacterExtensions, Option<i64>),
     tri: Tri<i64>,
-    names: &[&str],
-) {
-    match tri {
-        Tri::NoChange => {}
-        Tri::Cleared => {
-            set(extensions, None);
-            drop_ext_extra(extensions, names);
-        }
-        Tri::Set(value) => {
-            set(extensions, Some(value));
-            drop_ext_extra(extensions, names);
-        }
-    }
-}
-
-fn apply_tri_text(
-    extensions: &mut CharacterExtensions,
-    set: impl FnOnce(&mut CharacterExtensions, Option<String>),
-    tri: Tri<String>,
     names: &[&str],
 ) {
     match tri {
@@ -1196,21 +1169,13 @@ fn character_editor(ui: &mut egui::Ui, entry: &mut CharacterEntry, dirty: &mut b
             row_label(ui, "id");
             ui.label(opt(entry.id));
         });
-        let tri = tri_row_text(ui, "name", entry.name.clone(), "", dirty);
-        if let Tri::Cleared | Tri::Set(_) = tri {
-            entry.name = match tri {
-                Tri::Cleared => None,
-                Tri::Set(value) => Some(value),
-                Tri::NoChange => unreachable!(),
-            };
+        if let Some(value) = opt_text_row(ui, "name", entry.name.clone()) {
+            entry.name = if value.is_empty() { None } else { Some(value) };
+            *dirty = true;
         }
-        let tri = tri_row_text(ui, "comment", entry.comment.clone(), "", dirty);
-        if let Tri::Cleared | Tri::Set(_) = tri {
-            entry.comment = match tri {
-                Tri::Cleared => None,
-                Tri::Set(value) => Some(value),
-                Tri::NoChange => unreachable!(),
-            };
+        if let Some(value) = opt_text_row(ui, "comment", entry.comment.clone()) {
+            entry.comment = if value.is_empty() { None } else { Some(value) };
+            *dirty = true;
         }
         if multiline_row(ui, "content", &mut entry.content, 6) {
             *dirty = true;
@@ -1378,8 +1343,15 @@ fn character_editor(ui: &mut egui::Ui, entry: &mut CharacterEntry, dirty: &mut b
     });
     section(ui, "metadata", |ui| {
         let current = ext_str_or(extensions, |e| e.group.as_ref(), &["group"]);
-        let tri = tri_row_text(ui, "group", current, "", dirty);
-        apply_tri_text(extensions, |e, value| e.group = value, tri, &["group"]);
+        if let Some(value) = opt_text_row(ui, "group", current) {
+            if value.is_empty() {
+                extensions.group = None;
+            } else {
+                extensions.group = Some(value);
+            }
+            drop_ext_extra(extensions, &["group"]);
+            *dirty = true;
+        }
         let current = ext_bool_or(
             extensions,
             |e| e.group_override,
@@ -1466,14 +1438,17 @@ fn character_editor(ui: &mut egui::Ui, entry: &mut CharacterEntry, dirty: &mut b
             tri,
             &["display_index", "displayIndex"],
         );
-        let current = ext_str_or(extensions, |e| e.automation_id.as_ref(), &["automation_id", "automationId"]);
-        let tri = tri_row_text(ui, "automation_id", current, "", dirty);
-        apply_tri_text(
-            extensions,
-            |e, value| e.automation_id = value,
-            tri,
-            &["automation_id", "automationId"],
-        );
+        let current =
+            ext_str_or(extensions, |e| e.automation_id.as_ref(), &["automation_id", "automationId"]);
+        if let Some(value) = opt_text_row(ui, "automation_id", current) {
+            if value.is_empty() {
+                extensions.automation_id = None;
+            } else {
+                extensions.automation_id = Some(value);
+            }
+            drop_ext_extra(extensions, &["automation_id", "automationId"]);
+            *dirty = true;
+        }
     });
 
     // Drop the extensions object entirely when every field is unset
