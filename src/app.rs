@@ -10,9 +10,7 @@ use crate::book::{
     Book, BookPosition, BookType, CharacterEntry, CharacterExtensions, WorldEntry,
 };
 use clap::Parser;
-use eframe::egui::{
-    self, CentralPanel, Label, Modal, RichText, ScrollArea, TextEdit, ViewportCommand,
-};
+use eframe::egui::{self, CentralPanel, Modal, RichText, ScrollArea, TextEdit, ViewportCommand};
 use std::path::{Path, PathBuf};
 
 use crate::version::Version;
@@ -644,11 +642,12 @@ fn section(ui: &mut egui::Ui, title: &'static str, body: impl FnOnce(&mut egui::
 /// The row label: weak text, right-aligned in a fixed-width column so
 /// the values start on a clean vertical line.
 fn row_label(ui: &mut egui::Ui, label: &str) {
-    ui.add_sized(
-        [150.0, ui.spacing().interact_size.y],
-        Label::new(RichText::new(label).weak())
-            .wrap_mode(egui::TextWrapMode::Extend)
-            .halign(egui::Align::RIGHT),
+    ui.allocate_ui_with_layout(
+        egui::vec2(150.0, ui.spacing().interact_size.y),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            ui.label(RichText::new(label).weak());
+        },
     );
 }
 
