@@ -18,7 +18,7 @@ impl Version {
     pub const CURRENT: Version = Version {
         major: 0,
         minor: 1,
-        build: 3,
+        build: 4,
     };
 
     pub fn as_string(self) -> String {

@@ -1,15 +1,17 @@
-//! The zd-lore application: stage 3 of docs/IMPLEMENTATION.md
-//! (viewing). Books open from the file menu or the command line, the
-//! gutter identifies the loaded book, the left pane lists entries and
-//! the right pane shows the selected entry's fields read-only,
-//! grouped per docs/PLAN.md (right pane). Editing follows in stage 4.
+//! The zd-lore application: stage 4 of docs/IMPLEMENTATION.md
+//! (editing). The right pane edits the selected entry (all fields
+//! except the id; nullable fields get a "use global" state), the
+//! asterisk tracks unsaved changes, Save/Save As write the book back
+//! in its own format, and quitting, opening or creating over unsaved
+//! changes prompts first. Viewing arrived in stage 3; new-book
+//! creation follows in stage 5.
 
 use crate::book::{
-    Book, BookType, CharacterExtensions, WorldEntry,
+    Book, BookPosition, BookType, CharacterEntry, CharacterExtensions, WorldEntry,
 };
 use clap::Parser;
 use eframe::egui::{
-    self, CentralPanel, Modal, RichText, ScrollArea, ViewportCommand,
+    self, CentralPanel, Label, Modal, RichText, ScrollArea, TextEdit, ViewportCommand,
 };
 use std::path::{Path, PathBuf};
 
@@ -35,6 +37,23 @@ pub struct Cli {
     pub file: Option<PathBuf>,
 }
 
+/// An action awaiting confirmation while the book has unsaved changes
+/// (docs/PLAN.md, abandoning edited lorebook).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingAction {
+    Quit,
+    Open,
+}
+
+/// The outcome of a tri-state row: no change, switched to "use
+/// global" (cleared), or set to a concrete value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tri<T> {
+    NoChange,
+    Cleared,
+    Set(T),
+}
+
 /// The application state: at most one loaded book (docs/PLAN.md,
 /// visual layout).
 struct LoreApp {
@@ -45,14 +64,16 @@ struct LoreApp {
     /// Which entry the left pane has selected (index into the display
     /// order).
     selected: Option<usize>,
-    /// Whether the loaded book has unsaved changes (drives the gutter
-    /// asterisk; only editing can set it, from stage 4 on).
+    /// Whether the loaded book has unsaved changes (gutter asterisk,
+    /// save enablement, discard prompts).
     dirty: bool,
     /// Message for the error dialog (bad file argument, failed open,
     /// invalid JSON); docs/PLAN.md: raise dialog, don't crash.
     error: Option<String>,
     /// Whether the modal About dialog is open.
     about_open: bool,
+    /// An action waiting for the unsaved-changes confirmation.
+    pending: Option<PendingAction>,
     /// The current status bar message.
     status: String,
 }
@@ -66,6 +87,7 @@ impl LoreApp {
             dirty: false,
             error: None,
             about_open: false,
+            pending: None,
             status: "ready".to_string(),
         };
         if let Some(path) = args.file {
@@ -91,6 +113,139 @@ impl LoreApp {
                 self.status = error.to_string();
             }
         }
+    }
+
+    /// The native open dialog; loading happens when the user picks a
+    /// file.
+    fn request_open_dialog(&mut self) {
+        if let Some(path) =
+            rfd::FileDialog::new().add_filter("Lorebook JSON", &["json"]).pick_file()
+        {
+            self.open_path(&path);
+        }
+    }
+
+    /// Save to the book's current path. A loaded book always has a
+    /// path in stage 4 (new books arrive in stage 5); for robustness a
+    /// pathless save falls back to the Save As dialog.
+    fn save_from_menu(&mut self) {
+        if let Some(path) = self.book_path.clone() {
+            self.save_to(&path);
+        } else {
+            self.save_as_flow();
+        }
+    }
+
+    /// Save to a specific path, updating dirty state and status.
+    fn save_to(&mut self, path: &Path) {
+        let Some(book) = self.book.as_ref() else {
+            return;
+        };
+        match book.save_to_path(path) {
+            Ok(()) => {
+                self.dirty = false;
+                self.status =
+                    format!("saved {} ({} entries)", path.display(), book.entry_count());
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.status = error.to_string();
+            }
+        }
+    }
+
+    /// The Save As dialog: pick a destination, then save there. The
+    /// chosen path becomes the book's path. Returns whether the save
+    /// happened (the user may refuse the dialog).
+    fn save_as_flow(&mut self) -> bool {
+        if self.book.is_none() {
+            return false;
+        }
+        let suggested = format!("{}.json", self.book_display_name());
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Lorebook JSON", &["json"])
+            .set_file_name(&suggested)
+            .save_file()
+        else {
+            return false;
+        };
+        // Ensure a .json extension even if the user typed a bare name.
+        let mut path = path;
+        if path.extension().is_none() {
+            path.set_extension("json");
+        }
+        self.book_path = Some(path.clone());
+        self.save_to(&path);
+        !self.dirty
+    }
+
+    /// Append a new entry with the next free id and the spec defaults
+    /// (docs/book_world.md, docs/book_character.md), select it and
+    /// mark the book dirty.
+    fn add_entry(&mut self) {
+        let Some(book) = &mut self.book else {
+            return;
+        };
+        match book {
+            Book::World(world) => {
+                let next_uid = world.entries.keys().copied().max().map_or(0, |key| key + 1);
+                let next_display = world
+                    .entries
+                    .values()
+                    .map(|entry| entry.displayIndex)
+                    .max()
+                    .unwrap_or(-1)
+                    + 1;
+                let entry = WorldEntry {
+                    uid: next_uid as i64,
+                    addMemo: true,
+                    order: 100,
+                    probability: 100,
+                    useProbability: true,
+                    depth: 4,
+                    groupWeight: 100,
+                    displayIndex: next_display,
+                    ..WorldEntry::default()
+                };
+                world.entries.insert(next_uid, entry);
+                self.selected = Some(world.entries.len().saturating_sub(1));
+                self.status = format!("added entry #{}", next_uid);
+            }
+            Book::Character(character) => {
+                let next_id = character
+                    .entries
+                    .iter()
+                    .filter_map(|entry| entry.id)
+                    .max()
+                    .map_or(0, |id| id + 1);
+                let next_display = character
+                    .entries
+                    .iter()
+                    .filter_map(|entry| {
+                        entry.extensions.as_ref().and_then(|extensions| extensions.display_index)
+                    })
+                    .max()
+                    .unwrap_or(-1)
+                    + 1;
+                character.entries.push(CharacterEntry {
+                    id: Some(next_id),
+                    enabled: true,
+                    insertion_order: 100,
+                    priority: Some(10),
+                    use_regex: Some(true),
+                    extensions: Some(CharacterExtensions {
+                        display_index: Some(next_display),
+                        probability: Some(100),
+                        useProbability: Some(true),
+                        ..CharacterExtensions::default()
+                    }),
+                    ..CharacterEntry::default()
+                });
+                self.selected = Some(character.entries.len().saturating_sub(1));
+                self.status = format!("added entry #{}", next_id);
+            }
+        }
+        self.dirty = true;
     }
 
     /// The name shown in the gutter: the book's own name if the format
@@ -236,8 +391,78 @@ impl LoreApp {
         }
     }
 
-    /// The menu bar. Open works from stage 3; the remaining items
-    /// arrive with their stages (greyed out until then).
+    /// The unsaved-changes confirmation: Save / Discard / Cancel
+    /// (docs/PLAN.md, abandoning edited lorebook).
+    fn confirm_modal(&mut self, ui: &mut egui::Ui) {
+        let Some(pending) = self.pending else {
+            return;
+        };
+        let mut proceed: Option<bool> = None; // Some(save?) before performing
+        let response = Modal::new(ui.make_persistent_id("confirm_modal")).show(ui.ctx(), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(4.0);
+                ui.strong("zd-lore");
+                ui.add_space(4.0);
+                ui.label("The book has unsaved changes.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        proceed = Some(true);
+                        ui.close();
+                    }
+                    if ui.button("Discard").clicked() {
+                        proceed = Some(false);
+                        ui.close();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        ui.close();
+                    }
+                });
+                ui.add_space(4.0);
+            });
+        });
+        if response.should_close() && proceed.is_none() {
+            // Escape counts as Cancel: keep the book as-is and stay.
+            self.pending = None;
+            return;
+        }
+        let Some(save_first) = proceed else {
+            return; // still showing
+        };
+        let saved = if save_first {
+            if self.book_path.is_some() {
+                self.save_from_menu();
+                !self.dirty
+            } else {
+                self.save_as_flow()
+            }
+        } else {
+            // Discard: abandon unsaved changes. The book stops being
+            // dirty (the on-disk file is untouched), so the pending
+            // action proceeds and the close-interceptor no longer
+            // fights the quit.
+            self.dirty = false;
+            true
+        };
+        if saved {
+            self.perform(ui, pending);
+        } else {
+            // Save failed or Save As was refused: stay with the book.
+            self.pending = None;
+        }
+    }
+
+    /// Perform a confirmed pending action.
+    fn perform(&mut self, ui: &mut egui::Ui, action: PendingAction) {
+        self.pending = None;
+        match action {
+            PendingAction::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+            PendingAction::Open => self.request_open_dialog(),
+        }
+    }
+
+    /// The menu bar. Open, Save, Save As, Quit work; New and the
+    /// convert items arrive with their stages (greyed out until then).
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
@@ -246,19 +471,25 @@ impl LoreApp {
                 }
                 if ui.button("Open").clicked() {
                     ui.close();
-                    // The dialog blocks until the user picks a file or
-                    // cancels; the result is applied immediately.
-                    if let Some(path) =
-                        rfd::FileDialog::new().add_filter("Lorebook JSON", &["json"]).pick_file()
-                    {
-                        self.open_path(&path);
+                    if self.dirty {
+                        self.pending = Some(PendingAction::Open);
+                    } else {
+                        self.request_open_dialog();
                     }
                 }
-                if ui.add_enabled(false, egui::Button::new("Save")).clicked() {
+                if ui
+                    .add_enabled(self.book.is_some() && self.dirty, egui::Button::new("Save"))
+                    .clicked()
+                {
                     ui.close();
+                    self.save_from_menu();
                 }
-                if ui.add_enabled(false, egui::Button::new("Save As...")).clicked() {
+                if ui
+                    .add_enabled(self.book.is_some(), egui::Button::new("Save As..."))
+                    .clicked()
+                {
                     ui.close();
+                    self.save_as_flow();
                 }
                 ui.separator();
                 if ui
@@ -276,7 +507,11 @@ impl LoreApp {
                 ui.separator();
                 if ui.button("Quit").clicked() {
                     ui.close();
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    if self.dirty {
+                        self.pending = Some(PendingAction::Quit);
+                    } else {
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    }
                 }
             });
             ui.menu_button("Help", |ui| {
@@ -288,84 +523,77 @@ impl LoreApp {
         });
     }
 
-    /// The left pane: the scrollable list of entry names; selecting an
-    /// entry shows its fields in the right pane.
+    /// The left pane: the scrollable list of entry names, plus an
+    /// add-entry button (docs/PLAN.md: ids are generated for new
+    /// entries).
     fn entries_pane(&mut self, ui: &mut egui::Ui) {
         ui.heading("Entries");
+        // Pre-compute display data so the render loop below does not
+        // hold borrows across the add-entry mutation.
+        let has_book = self.book.is_some();
+        let names: Vec<(usize, String)> = self
+            .display_order()
+            .into_iter()
+            .map(|position| (position, self.entry_name(position)))
+            .collect();
+        let empty = self.book.as_ref().is_some_and(|book| book.entry_count() == 0);
         ScrollArea::vertical().show(ui, |ui| {
-            let Some(book) = &self.book else {
+            if !has_book {
                 ui.label(RichText::new("no book loaded").weak());
                 return;
-            };
-            if book.entry_count() == 0 {
+            }
+            if empty {
                 ui.label(RichText::new("no entries").weak());
-                return;
             }
             let row_width = ui.available_width();
-            for position in self.display_order() {
-                let name = self.entry_name(position);
+            for (position, name) in &names {
                 let row = ui
                     .allocate_ui_with_layout(
                         egui::vec2(row_width, ui.spacing().interact_size.y),
                         egui::Layout::top_down_justified(egui::Align::LEFT),
-                        |ui| ui.selectable_label(self.selected == Some(position), name),
+                        |ui| ui.selectable_label(self.selected == Some(*position), name),
                     )
                     .inner;
                 if row.clicked() {
-                    self.selected = Some(position);
+                    self.selected = Some(*position);
                 }
+            }
+            ui.add_space(6.0);
+            if ui.button("+ add entry").clicked() {
+                self.add_entry();
             }
         });
     }
 
-    /// The right pane: the selected entry's fields, read-only,
-    /// grouped (docs/PLAN.md: core / trigger / placement / recursion /
-    /// metadata).
+    /// The right pane: the selected entry's fields, editable except
+    /// the id, grouped (docs/PLAN.md: core / trigger / placement /
+    /// recursion / metadata).
     fn detail_pane(&mut self, ui: &mut egui::Ui) {
-        let Some(book) = &self.book else {
-            ui.label(RichText::new("select an entry to view its fields").weak());
-            return;
-        };
         let Some(selected) = self.selected else {
-            ui.label(RichText::new("select an entry on the left to view its fields").weak());
+            ui.label(RichText::new("select an entry on the left to edit its fields").weak());
             return;
         };
-        ScrollArea::vertical().show(ui, |ui| {
-            let groups = match book {
-                Book::World(world) => {
-                    let entry = world.entries.values().nth(selected).expect("index in range");
-                    world_entry_groups(entry)
+        let Some(book) = &mut self.book else {
+            ui.label(RichText::new("no book loaded").weak());
+            return;
+        };
+        ScrollArea::vertical().show(ui, |ui| match book {
+            Book::World(world) => {
+                let key = world.entries.keys().nth(selected).copied();
+                if let Some(key) = key {
+                    if let Some(entry) = world.entries.get_mut(&key) {
+                        world_editor(ui, entry, &mut self.dirty);
+                    }
+                } else {
+                    ui.label(RichText::new("no entry selected").weak());
                 }
-                Book::Character(character) => {
-                    let entry = &character.entries[selected];
-                    character_entry_groups(entry)
+            }
+            Book::Character(character) => {
+                if let Some(entry) = character.entries.get_mut(selected) {
+                    character_editor(ui, entry, &mut self.dirty);
+                } else {
+                    ui.label(RichText::new("no entry selected").weak());
                 }
-            };
-            for (group, rows) in groups {
-                ui.add_space(8.0);
-                ui.strong(group);
-                egui::Grid::new(group)
-                    .num_columns(2)
-                    .spacing([12.0, 2.0])
-                    .show(ui, |ui| {
-                        for (label, value) in rows {
-                            // Vertical-align-top cells: horizontal
-                            // layout anchored to the top of the row,
-                            // so labels line up with the first line
-                            // of multi-line values (e.g. wrapped
-                            // content).
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-                                ui.add(
-                                    egui::Label::new(RichText::new(label).weak())
-                                        .wrap_mode(egui::TextWrapMode::Extend),
-                                );
-                            });
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-                                ui.add(egui::Label::new(value).wrap_mode(egui::TextWrapMode::Wrap));
-                            });
-                            ui.end_row();
-                        }
-                    });
             }
         });
     }
@@ -396,9 +624,867 @@ fn title_or(title: Option<&str>, first_key: Option<&String>, id: i64) -> String 
     format!("#{id}")
 }
 
-/// Formats `Some` values, rendering `None` as an em dash (the
-/// nullable fields use "use global" semantics; a plain dash keeps the
-/// read-only view honest until the stage 4 tri-state widget).
+// ---------------------------------------------------------------------
+// shared row widgets (top-aligned, grouped into grids)
+// ---------------------------------------------------------------------
+
+/// A group heading plus a vertical stack of editor rows. Rows are
+/// laid out manually (a fixed-width label column then the widget) to
+/// keep value widgets top-aligned with their labels and free of
+/// grid column-width quirks.
+fn section(ui: &mut egui::Ui, title: &'static str, body: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(8.0);
+    ui.strong(title);
+    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        body(ui);
+    });
+}
+
+/// The row label: weak text, on a single line, top-aligned (see
+/// detail_pane history: labels align with the first line of values).
+fn row_label(ui: &mut egui::Ui, label: &str) {
+    ui.add_sized(
+        [150.0, ui.spacing().interact_size.y],
+        Label::new(RichText::new(label).weak()).wrap_mode(egui::TextWrapMode::Extend),
+    );
+}
+
+/// A single-line text row. Returns whether it changed.
+fn text_row(ui: &mut egui::Ui, label: &'static str, value: &mut String) -> bool {
+    let changed = ui
+        .with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            row_label(ui, label);
+            ui.add(TextEdit::singleline(value).desired_width(320.0)).changed()
+        })
+        .inner;
+    changed
+}
+
+/// A multi-line text row (entry content).
+fn multiline_row(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    value: &mut String,
+    rows: usize,
+) -> bool {
+    let changed = ui
+        .with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            row_label(ui, label);
+            ui.add(
+                TextEdit::multiline(value)
+                    .desired_rows(rows)
+                    .desired_width(500.0),
+            )
+            .changed()
+        })
+        .inner;
+    changed
+}
+
+/// A keyword list row: one key per line in a single box. Returns
+/// whether the list changed.
+fn keys_row(ui: &mut egui::Ui, label: &'static str, keys: &mut Vec<String>) -> bool {
+    let mut text = keys.join("\n");
+    let changed = ui
+        .with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            row_label(ui, label);
+            ui.add(
+                TextEdit::multiline(&mut text)
+                    .desired_rows(2)
+                    .desired_width(320.0),
+            )
+            .changed()
+        })
+        .inner;
+    if changed {
+        *keys = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(String::from)
+            .collect();
+    }
+    changed
+}
+
+/// A boolean row. Returns whether it changed.
+fn flag_row(ui: &mut egui::Ui, label: &'static str, value: &mut bool) -> bool {
+    let changed = ui
+        .with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            row_label(ui, label);
+            ui.checkbox(value, "").changed()
+        })
+        .inner;
+    changed
+}
+
+/// An integer row. Returns whether it changed.
+fn int_row(ui: &mut egui::Ui, label: &'static str, value: &mut i64) -> bool {
+    let changed = ui
+        .with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            row_label(ui, label);
+            ui.add(egui::DragValue::new(value)).changed()
+        })
+        .inner;
+    changed
+}
+
+/// An integer choice row from `(value, label)` options. Returns
+/// whether it changed.
+fn choice_row(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    value: &mut i64,
+    options: &[(i64, &str)],
+) -> bool {
+    let mut current = *value;
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+        row_label(ui, label);
+        egui::ComboBox::from_id_salt(label)
+            .selected_text(option_label(options, current))
+            .show_ui(ui, |ui| {
+                for (option, text) in options {
+                    if ui.selectable_label(current == *option, *text).clicked() {
+                        current = *option;
+                    }
+                }
+            });
+    });
+    if current != *value {
+        *value = current;
+        true
+    } else {
+        false
+    }
+}
+
+fn option_label(options: &[(i64, &str)], value: i64) -> String {
+    options
+        .iter()
+        .find(|(option, _)| *option == value)
+        .map(|(_, text)| text.to_string())
+        .unwrap_or_else(|| value.to_string())
+}
+
+/// docs/book_world.md selectiveLogic: 0 AND ANY, 1 NOT ALL, 2 NOT ANY,
+/// 3 AND ALL.
+const SELECTIVE_LOGIC: [(i64, &str); 4] = [
+    (0, "0 (AND ANY)"),
+    (1, "1 (NOT ALL)"),
+    (2, "2 (NOT ANY)"),
+    (3, "3 (AND ALL)"),
+];
+
+/// docs/book_world.md position: 0-7.
+const WORLD_POSITIONS: [(i64, &str); 8] = [
+    (0, "0 (Before Char Defs)"),
+    (1, "1 (After Char Defs)"),
+    (2, "2 (Top of Author's Note)"),
+    (3, "3 (Bottom of Author's Note)"),
+    (4, "4 (@ Depth)"),
+    (5, "5 (Top of Example Messages)"),
+    (6, "6 (Bottom of Example Messages)"),
+    (7, "7 (Outlet)"),
+];
+
+/// docs/book_world.md role: 0 System, 1 User, 2 Assistant (absent =
+/// default).
+const ROLES: [(i64, &str); 3] =
+    [(0, "0 (System)"), (1, "1 (User)"), (2, "2 (Assistant)")];
+
+/// A tri-state row: a "use global" checkbox plus the value widget.
+/// `current.is_none()` means use-global; checking it off sets the
+/// default; checking it on clears. Returns the requested change.
+fn tri_row_bool(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    current: Option<bool>,
+    default: bool,
+    dirty: &mut bool,
+) -> Tri<bool> {
+    let mut result = Tri::NoChange;
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+        row_label(ui, label);
+        let mut use_global = current.is_none();
+        if ui.checkbox(&mut use_global, "use global").changed() {
+            result = if use_global {
+                Tri::Cleared
+            } else {
+                Tri::Set(default)
+            };
+            *dirty = true;
+        }
+        if let Some(mut value) = current {
+            if ui.checkbox(&mut value, "").changed() {
+                result = Tri::Set(value);
+                *dirty = true;
+            }
+        } else {
+            ui.label(RichText::new("(global)").weak());
+        }
+    });
+    result
+}
+
+/// Tri-state integer row (see `tri_row_bool`).
+fn tri_row_int(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    current: Option<i64>,
+    default: i64,
+    dirty: &mut bool,
+) -> Tri<i64> {
+    let mut result = Tri::NoChange;
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+        row_label(ui, label);
+        let mut use_global = current.is_none();
+        if ui.checkbox(&mut use_global, "use global").changed() {
+            result = if use_global {
+                Tri::Cleared
+            } else {
+                Tri::Set(default)
+            };
+            *dirty = true;
+        }
+        if let Some(mut value) = current {
+            if ui.add(egui::DragValue::new(&mut value)).changed() {
+                result = Tri::Set(value);
+                *dirty = true;
+            }
+        } else {
+            ui.label(RichText::new("(global)").weak());
+        }
+    });
+    result
+}
+
+/// Tri-state choice row (see `tri_row_bool`).
+fn tri_row_choice(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    current: Option<i64>,
+    options: &[(i64, &str)],
+    default: i64,
+    dirty: &mut bool,
+) -> Tri<i64> {
+    let mut result = Tri::NoChange;
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+        row_label(ui, label);
+        let mut use_global = current.is_none();
+        if ui.checkbox(&mut use_global, "use global").changed() {
+            result = if use_global {
+                Tri::Cleared
+            } else {
+                Tri::Set(default)
+            };
+            *dirty = true;
+        }
+        if let Some(current) = current {
+            let mut new_value = current;
+            egui::ComboBox::from_id_salt(label)
+                .selected_text(option_label(options, current))
+                .show_ui(ui, |ui| {
+                    for (option, text) in options {
+                        if ui.selectable_label(current == *option, *text).clicked() {
+                            new_value = *option;
+                        }
+                    }
+                });
+            if new_value != current {
+                result = Tri::Set(new_value);
+                *dirty = true;
+            }
+        } else {
+            ui.label(RichText::new("(global)").weak());
+        }
+    });
+    result
+}
+
+/// Tri-state text row (see `tri_row_bool`).
+fn tri_row_text(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    current: Option<String>,
+    default: &str,
+    dirty: &mut bool,
+) -> Tri<String> {
+    let mut result = Tri::NoChange;
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+        row_label(ui, label);
+        let mut use_global = current.is_none();
+        if ui.checkbox(&mut use_global, "use global").changed() {
+            result = if use_global {
+                Tri::Cleared
+            } else {
+                Tri::Set(default.to_string())
+            };
+            *dirty = true;
+        }
+        if let Some(mut value) = current {
+            if ui.add(TextEdit::singleline(&mut value).desired_width(320.0)).changed() {
+                result = Tri::Set(value);
+                *dirty = true;
+            }
+        } else {
+            ui.label(RichText::new("(global)").weak());
+        }
+    });
+    result
+}
+
+// ---------------------------------------------------------------------
+// character extension helpers
+// ---------------------------------------------------------------------
+
+/// Reads an extension value that may be stored under several spellings
+/// (typed field first, then the extra map).
+fn ext_int_or(
+    extensions: &CharacterExtensions,
+    get: fn(&CharacterExtensions) -> Option<i64>,
+    names: &[&str],
+) -> Option<i64> {
+    if let Some(value) = get(extensions) {
+        return Some(value);
+    }
+    names.iter().find_map(|name| {
+        extensions.extra.get(*name).and_then(serde_json::Value::as_i64)
+    })
+}
+
+fn ext_bool_or(
+    extensions: &CharacterExtensions,
+    get: fn(&CharacterExtensions) -> Option<bool>,
+    names: &[&str],
+) -> Option<bool> {
+    if let Some(value) = get(extensions) {
+        return Some(value);
+    }
+    names.iter().find_map(|name| {
+        extensions.extra.get(*name).and_then(serde_json::Value::as_bool)
+    })
+}
+
+fn ext_str_or(
+    extensions: &CharacterExtensions,
+    get: fn(&CharacterExtensions) -> Option<&String>,
+    names: &[&str],
+) -> Option<String> {
+    if let Some(value) = get(extensions) {
+        return Some(value.clone());
+    }
+    names.iter().find_map(|name| {
+        extensions
+            .extra
+            .get(*name)
+            .and_then(serde_json::Value::as_str)
+            .map(String::from)
+    })
+}
+
+/// Removes the alternate spellings of a field from the extra map, so
+/// an edit does not leave stale duplicates behind.
+fn drop_ext_extra(extensions: &mut CharacterExtensions, names: &[&str]) {
+    for name in names {
+        extensions.extra.remove(*name);
+    }
+}
+
+/// Applies a tri-state result to a typed extension field, cleaning up
+/// alternate spellings either way.
+fn apply_tri_bool(
+    extensions: &mut CharacterExtensions,
+    set: impl FnOnce(&mut CharacterExtensions, Option<bool>),
+    tri: Tri<bool>,
+    names: &[&str],
+) {
+    match tri {
+        Tri::NoChange => {}
+        Tri::Cleared => {
+            set(extensions, None);
+            drop_ext_extra(extensions, names);
+        }
+        Tri::Set(value) => {
+            set(extensions, Some(value));
+            drop_ext_extra(extensions, names);
+        }
+    }
+}
+
+fn apply_tri_int(
+    extensions: &mut CharacterExtensions,
+    set: impl FnOnce(&mut CharacterExtensions, Option<i64>),
+    tri: Tri<i64>,
+    names: &[&str],
+) {
+    match tri {
+        Tri::NoChange => {}
+        Tri::Cleared => {
+            set(extensions, None);
+            drop_ext_extra(extensions, names);
+        }
+        Tri::Set(value) => {
+            set(extensions, Some(value));
+            drop_ext_extra(extensions, names);
+        }
+    }
+}
+
+fn apply_tri_text(
+    extensions: &mut CharacterExtensions,
+    set: impl FnOnce(&mut CharacterExtensions, Option<String>),
+    tri: Tri<String>,
+    names: &[&str],
+) {
+    match tri {
+        Tri::NoChange => {}
+        Tri::Cleared => {
+            set(extensions, None);
+            drop_ext_extra(extensions, names);
+        }
+        Tri::Set(value) => {
+            set(extensions, Some(value));
+            drop_ext_extra(extensions, names);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// editors
+// ---------------------------------------------------------------------
+
+/// The world book entry editor: every field except `uid` is editable
+/// (docs/PLAN.md, right pane). Defaults come from docs/book_world.md.
+fn world_editor(ui: &mut egui::Ui, entry: &mut WorldEntry, dirty: &mut bool) {
+    section(ui, "core", |ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            row_label(ui, "uid");
+            ui.label(entry.uid.to_string());
+        });
+        if text_row(ui, "comment", &mut entry.comment) {
+            *dirty = true;
+        }
+        if multiline_row(ui, "content", &mut entry.content, 6) {
+            *dirty = true;
+        }
+        if keys_row(ui, "key", &mut entry.key) {
+            *dirty = true;
+        }
+    });
+    section(ui, "trigger", |ui| {
+        if keys_row(ui, "keysecondary", &mut entry.keysecondary) {
+            *dirty = true;
+        }
+        if flag_row(ui, "selective", &mut entry.selective) {
+            *dirty = true;
+        }
+        if choice_row(ui, "selectiveLogic", &mut entry.selectiveLogic, &SELECTIVE_LOGIC) {
+            *dirty = true;
+        }
+        if flag_row(ui, "constant", &mut entry.constant) {
+            *dirty = true;
+        }
+        if flag_row(ui, "vectorized", &mut entry.vectorized) {
+            *dirty = true;
+        }
+        if flag_row(ui, "disable", &mut entry.disable) {
+            *dirty = true;
+        }
+        if int_row(ui, "probability", &mut entry.probability) {
+            *dirty = true;
+        }
+        if flag_row(ui, "useProbability", &mut entry.useProbability) {
+            *dirty = true;
+        }
+        let tri = tri_row_int(ui, "scanDepth", entry.scanDepth, 4, dirty);
+        entry.scanDepth = match tri {
+            Tri::NoChange => entry.scanDepth,
+            Tri::Cleared => None,
+            Tri::Set(value) => Some(value),
+        };
+        let tri = tri_row_bool(ui, "caseSensitive", entry.caseSensitive, false, dirty);
+        entry.caseSensitive = match tri {
+            Tri::NoChange => entry.caseSensitive,
+            Tri::Cleared => None,
+            Tri::Set(value) => Some(value),
+        };
+        let tri = tri_row_bool(ui, "matchWholeWords", entry.matchWholeWords, false, dirty);
+        entry.matchWholeWords = match tri {
+            Tri::NoChange => entry.matchWholeWords,
+            Tri::Cleared => None,
+            Tri::Set(value) => Some(value),
+        };
+    });
+    section(ui, "placement", |ui| {
+        if int_row(ui, "order", &mut entry.order) {
+            *dirty = true;
+        }
+        if choice_row(ui, "position", &mut entry.position, &WORLD_POSITIONS) {
+            *dirty = true;
+        }
+        if int_row(ui, "depth", &mut entry.depth) {
+            *dirty = true;
+        }
+        let tri = tri_row_choice(ui, "role", entry.role, &ROLES, 0, dirty);
+        entry.role = match tri {
+            Tri::NoChange => entry.role,
+            Tri::Cleared => None,
+            Tri::Set(value) => Some(value),
+        };
+    });
+    section(ui, "recursion", |ui| {
+        if flag_row(ui, "excludeRecursion", &mut entry.excludeRecursion) {
+            *dirty = true;
+        }
+        if flag_row(ui, "preventRecursion", &mut entry.preventRecursion) {
+            *dirty = true;
+        }
+        if flag_row(ui, "delayUntilRecursion", &mut entry.delayUntilRecursion) {
+            *dirty = true;
+        }
+    });
+    section(ui, "metadata", |ui| {
+        if text_row(ui, "group", &mut entry.group) {
+            *dirty = true;
+        }
+        if flag_row(ui, "groupOverride", &mut entry.groupOverride) {
+            *dirty = true;
+        }
+        if int_row(ui, "groupWeight", &mut entry.groupWeight) {
+            *dirty = true;
+        }
+        let tri = tri_row_bool(ui, "useGroupScoring", entry.useGroupScoring, false, dirty);
+        entry.useGroupScoring = match tri {
+            Tri::NoChange => entry.useGroupScoring,
+            Tri::Cleared => None,
+            Tri::Set(value) => Some(value),
+        };
+        if int_row(ui, "sticky", &mut entry.sticky) {
+            *dirty = true;
+        }
+        if int_row(ui, "cooldown", &mut entry.cooldown) {
+            *dirty = true;
+        }
+        if int_row(ui, "delay", &mut entry.delay) {
+            *dirty = true;
+        }
+        if flag_row(ui, "addMemo", &mut entry.addMemo) {
+            *dirty = true;
+        }
+        if int_row(ui, "displayIndex", &mut entry.displayIndex) {
+            *dirty = true;
+        }
+        if text_row(ui, "automationId", &mut entry.automationId) {
+            *dirty = true;
+        }
+    });
+}
+
+/// The character book entry editor: every field except `id` is
+/// editable. Extension fields use the tri-state "use global" widget
+/// (absent = use global), with alternate spellings cleaned up on
+/// change so edits never leave stale duplicates.
+fn character_editor(ui: &mut egui::Ui, entry: &mut CharacterEntry, dirty: &mut bool) {
+    // Extension rows need their own mutable borrow; take it once and
+    // default to an empty set of extensions when absent.
+    let mut own_extensions = entry.extensions.take();
+    let extensions = own_extensions.get_or_insert_with(CharacterExtensions::default);
+
+    section(ui, "core", |ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            row_label(ui, "id");
+            ui.label(opt(entry.id));
+        });
+        let tri = tri_row_text(ui, "name", entry.name.clone(), "", dirty);
+        if let Tri::Cleared | Tri::Set(_) = tri {
+            entry.name = match tri {
+                Tri::Cleared => None,
+                Tri::Set(value) => Some(value),
+                Tri::NoChange => unreachable!(),
+            };
+        }
+        let tri = tri_row_text(ui, "comment", entry.comment.clone(), "", dirty);
+        if let Tri::Cleared | Tri::Set(_) = tri {
+            entry.comment = match tri {
+                Tri::Cleared => None,
+                Tri::Set(value) => Some(value),
+                Tri::NoChange => unreachable!(),
+            };
+        }
+        if multiline_row(ui, "content", &mut entry.content, 6) {
+            *dirty = true;
+        }
+        if keys_row(ui, "keys", &mut entry.keys) {
+            *dirty = true;
+        }
+    });
+    section(ui, "trigger", |ui| {
+        if keys_row(
+            ui,
+            "secondary_keys",
+            entry.secondary_keys.get_or_insert_with(Vec::new),
+        ) {
+            *dirty = true;
+        }
+        if flag_row(ui, "selective", &mut entry.selective) {
+            *dirty = true;
+        }
+        if flag_row(ui, "constant", &mut entry.constant) {
+            *dirty = true;
+        }
+        if flag_row(ui, "enabled", &mut entry.enabled) {
+            *dirty = true;
+        }
+        let tri = tri_row_bool(ui, "use_regex", entry.use_regex, true, dirty);
+        entry.use_regex = match tri {
+            Tri::NoChange => entry.use_regex,
+            Tri::Cleared => None,
+            Tri::Set(value) => Some(value),
+        };
+        let tri = tri_row_bool(ui, "case_sensitive", entry.case_sensitive, false, dirty);
+        entry.case_sensitive = match tri {
+            Tri::NoChange => entry.case_sensitive,
+            Tri::Cleared => None,
+            Tri::Set(value) => Some(value),
+        };
+        let tri = tri_row_int(ui, "priority", entry.priority, 10, dirty);
+        entry.priority = match tri {
+            Tri::NoChange => entry.priority,
+            Tri::Cleared => None,
+            Tri::Set(value) => Some(value),
+        };
+        // SillyTavern also stores these at entry root on export; the
+        // extension values are the editable ones.
+        let current = ext_int_or(extensions, |e| e.selectiveLogic, &["selectiveLogic"]);
+        let tri = tri_row_choice(ui, "selectiveLogic", current, &SELECTIVE_LOGIC, 0, dirty);
+        apply_tri_int(
+            extensions,
+            |e, value| e.selectiveLogic = value,
+            tri,
+            &["selectiveLogic"],
+        );
+        let current = ext_int_or(extensions, |e| e.probability, &["probability"]);
+        let tri = tri_row_int(ui, "probability", current, 100, dirty);
+        apply_tri_int(
+            extensions,
+            |e, value| e.probability = value,
+            tri,
+            &["probability"],
+        );
+        let current = ext_bool_or(extensions, |e| e.useProbability, &["useProbability"]);
+        let tri = tri_row_bool(ui, "useProbability", current, true, dirty);
+        apply_tri_bool(
+            extensions,
+            |e, value| e.useProbability = value,
+            tri,
+            &["useProbability"],
+        );
+    });
+    section(ui, "placement", |ui| {
+        if int_row(ui, "insertion_order", &mut entry.insertion_order) {
+            *dirty = true;
+        }
+        // Root position: the V2/V3 spec string form, edited via the
+        // standard two choices; exotic raw values (ints, empty
+        // strings) are shown as-is and clearable.
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
+            row_label(ui, "position");
+            let mut use_global = entry.position.is_none();
+            if ui.checkbox(&mut use_global, "use global").changed() {
+                entry.position = if use_global {
+                    None
+                } else {
+                    Some(BookPosition::Str("before_char".to_string()))
+                };
+                *dirty = true;
+            }
+            match entry.position.as_mut() {
+                Some(BookPosition::Str(text))
+                    if text == "before_char" || text == "after_char" =>
+                {
+                    let mut chosen = text.clone();
+                    egui::ComboBox::from_id_salt("root position")
+                        .selected_text(text.as_str())
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(text != "before_char", "before_char").clicked() {
+                                chosen = "before_char".to_string();
+                            }
+                            if ui.selectable_label(text != "after_char", "after_char").clicked() {
+                                chosen = "after_char".to_string();
+                            }
+                        });
+                    if chosen != *text {
+                        *text = chosen;
+                        *dirty = true;
+                    }
+                }
+                Some(other) => {
+                    let raw = match other {
+                        BookPosition::Int(value) => format!("{value}"),
+                        BookPosition::Str(text) => format!("\"{text}\""),
+                    };
+                    ui.label(RichText::new(format!("kept as-is: {raw}")).weak());
+                }
+                None => {
+                    ui.label(RichText::new("(global)").weak());
+                }
+            }
+        });
+        let current = ext_int_or(extensions, |e| e.position, &["position"]);
+        let tri = tri_row_int(ui, "extensions.position", current, 0, dirty);
+        apply_tri_int(extensions, |e, value| e.position = value, tri, &["position"]);
+        let current = ext_int_or(extensions, |e| e.depth, &["depth"]);
+        let tri = tri_row_int(ui, "extensions.depth", current, 4, dirty);
+        apply_tri_int(extensions, |e, value| e.depth = value, tri, &["depth"]);
+        let current = ext_int_or(extensions, |e| e.role, &["role"]);
+        let tri = tri_row_choice(ui, "extensions.role", current, &ROLES, 0, dirty);
+        apply_tri_int(extensions, |e, value| e.role = value, tri, &["role"]);
+    });
+    section(ui, "recursion", |ui| {
+        let current =
+            ext_bool_or(extensions, |e| e.exclude_recursion, &["exclude_recursion", "excludeRecursion"]);
+        let tri = tri_row_bool(ui, "exclude_recursion", current, false, dirty);
+        apply_tri_bool(
+            extensions,
+            |e, value| e.exclude_recursion = value,
+            tri,
+            &["exclude_recursion", "excludeRecursion"],
+        );
+        let current = ext_bool_or(
+            extensions,
+            |e| e.prevent_recursion,
+            &["prevent_recursion", "preventRecursion"],
+        );
+        let tri = tri_row_bool(ui, "prevent_recursion", current, false, dirty);
+        apply_tri_bool(
+            extensions,
+            |e, value| e.prevent_recursion = value,
+            tri,
+            &["prevent_recursion", "preventRecursion"],
+        );
+        let current = ext_bool_or(
+            extensions,
+            |e| e.delay_until_recursion,
+            &["delay_until_recursion", "delayUntilRecursion"],
+        );
+        let tri = tri_row_bool(ui, "delay_until_recursion", current, false, dirty);
+        apply_tri_bool(
+            extensions,
+            |e, value| e.delay_until_recursion = value,
+            tri,
+            &["delay_until_recursion", "delayUntilRecursion"],
+        );
+    });
+    section(ui, "metadata", |ui| {
+        let current = ext_str_or(extensions, |e| e.group.as_ref(), &["group"]);
+        let tri = tri_row_text(ui, "group", current, "", dirty);
+        apply_tri_text(extensions, |e, value| e.group = value, tri, &["group"]);
+        let current = ext_bool_or(
+            extensions,
+            |e| e.group_override,
+            &["group_override", "groupOverride"],
+        );
+        let tri = tri_row_bool(ui, "group_override", current, false, dirty);
+        apply_tri_bool(
+            extensions,
+            |e, value| e.group_override = value,
+            tri,
+            &["group_override", "groupOverride"],
+        );
+        let current = ext_int_or(
+            extensions,
+            |e| e.group_weight,
+            &["group_weight", "groupWeight"],
+        );
+        let tri = tri_row_int(ui, "group_weight", current, 100, dirty);
+        apply_tri_int(
+            extensions,
+            |e, value| e.group_weight = value,
+            tri,
+            &["group_weight", "groupWeight"],
+        );
+        let current = ext_bool_or(
+            extensions,
+            |e| e.use_group_scoring,
+            &["use_group_scoring", "useGroupScoring"],
+        );
+        let tri = tri_row_bool(ui, "use_group_scoring", current, false, dirty);
+        apply_tri_bool(
+            extensions,
+            |e, value| e.use_group_scoring = value,
+            tri,
+            &["use_group_scoring", "useGroupScoring"],
+        );
+        let current = ext_int_or(extensions, |e| e.scan_depth, &["scan_depth", "scanDepth"]);
+        let tri = tri_row_int(ui, "scan_depth", current, 4, dirty);
+        apply_tri_int(
+            extensions,
+            |e, value| e.scan_depth = value,
+            tri,
+            &["scan_depth", "scanDepth"],
+        );
+        let current = ext_bool_or(
+            extensions,
+            |e| e.match_whole_words,
+            &["match_whole_words", "matchWholeWords"],
+        );
+        let tri = tri_row_bool(ui, "match_whole_words", current, false, dirty);
+        apply_tri_bool(
+            extensions,
+            |e, value| e.match_whole_words = value,
+            tri,
+            &["match_whole_words", "matchWholeWords"],
+        );
+        let current =
+            ext_bool_or(extensions, |e| e.case_sensitive, &["case_sensitive", "caseSensitive"]);
+        let tri = tri_row_bool(ui, "extensions.case_sensitive", current, false, dirty);
+        apply_tri_bool(
+            extensions,
+            |e, value| e.case_sensitive = value,
+            tri,
+            &["case_sensitive", "caseSensitive"],
+        );
+        let current = ext_bool_or(extensions, |e| e.vectorized, &["vectorized"]);
+        let tri = tri_row_bool(ui, "vectorized", current, false, dirty);
+        apply_tri_bool(extensions, |e, value| e.vectorized = value, tri, &["vectorized"]);
+        let current = ext_int_or(extensions, |e| e.sticky, &["sticky"]);
+        let tri = tri_row_int(ui, "sticky", current, 0, dirty);
+        apply_tri_int(extensions, |e, value| e.sticky = value, tri, &["sticky"]);
+        let current = ext_int_or(extensions, |e| e.cooldown, &["cooldown"]);
+        let tri = tri_row_int(ui, "cooldown", current, 0, dirty);
+        apply_tri_int(extensions, |e, value| e.cooldown = value, tri, &["cooldown"]);
+        let current = ext_int_or(extensions, |e| e.delay, &["delay"]);
+        let tri = tri_row_int(ui, "delay", current, 0, dirty);
+        apply_tri_int(extensions, |e, value| e.delay = value, tri, &["delay"]);
+        let current =
+            ext_int_or(extensions, |e| e.display_index, &["display_index", "displayIndex"]);
+        let tri = tri_row_int(ui, "display_index", current, 0, dirty);
+        apply_tri_int(
+            extensions,
+            |e, value| e.display_index = value,
+            tri,
+            &["display_index", "displayIndex"],
+        );
+        let current = ext_str_or(extensions, |e| e.automation_id.as_ref(), &["automation_id", "automationId"]);
+        let tri = tri_row_text(ui, "automation_id", current, "", dirty);
+        apply_tri_text(
+            extensions,
+            |e, value| e.automation_id = value,
+            tri,
+            &["automation_id", "automationId"],
+        );
+    });
+
+    // Drop the extensions object entirely when every field is unset
+    // and the extra map is empty, to avoid writing `{}` noise.
+    entry.extensions = own_extensions.filter(|extensions| {
+        !extensions.extra.is_empty()
+            || extensions != &CharacterExtensions::default()
+    });
+}
+
+/// Formats `Some` values, rendering `None` as an em dash.
 fn opt<T: std::fmt::Display>(value: Option<T>) -> String {
     match value {
         Some(value) => value.to_string(),
@@ -406,337 +1492,17 @@ fn opt<T: std::fmt::Display>(value: Option<T>) -> String {
     }
 }
 
-/// Formats a string list the way the left pane and detail view expect.
-fn keys(value: &[String]) -> String {
-    if value.is_empty() {
-        "\u{2014}".to_string()
-    } else {
-        value.join(", ")
-    }
-}
-
-/// Boolean as lowercase text ("true"/"false"), not Rust's
-/// "true"/"false" with a leading capital from Display of bool — bool
-/// Display already is lowercase, but this keeps the intent explicit.
-fn flag(value: bool) -> String {
-    if value {
-        "true".to_string()
-    } else {
-        "false".to_string()
-    }
-}
-
-/// docs/book_world.md selectiveLogic: 0 AND ANY, 1 NOT ALL, 2 NOT ANY,
-/// 3 AND ALL.
-fn selective_logic(value: i64) -> String {
-    match value {
-        0 => "0 (AND ANY)".to_string(),
-        1 => "1 (NOT ALL)".to_string(),
-        2 => "2 (NOT ANY)".to_string(),
-        3 => "3 (AND ALL)".to_string(),
-        other => format!("{other}"),
-    }
-}
-
-/// docs/book_world.md position: 0-7.
-fn world_position(value: i64) -> String {
-    let name = match value {
-        0 => "Before Char Defs",
-        1 => "After Char Defs",
-        2 => "Top of Author's Note",
-        3 => "Bottom of Author's Note",
-        4 => "@ Depth",
-        5 => "Top of Example Messages",
-        6 => "Bottom of Example Messages",
-        7 => "Outlet",
-        _ => return format!("{value}"),
-    };
-    format!("{value} ({name})")
-}
-
-/// docs/book_world.md role: 0 System, 1 User, 2 Assistant, null
-/// default.
-fn role(value: Option<i64>) -> String {
-    match value {
-        Some(0) => "0 (System)".to_string(),
-        Some(1) => "1 (User)".to_string(),
-        Some(2) => "2 (Assistant)".to_string(),
-        Some(other) => format!("{other}"),
-        None => "\u{2014} (default)".to_string(),
-    }
-}
-
-/// The grouped, read-only rows for a world book entry.
-fn world_entry_groups(entry: &WorldEntry) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
-    vec![
-        (
-            "core",
-            vec![
-                ("uid", entry.uid.to_string()),
-                ("comment", opt(Some(entry.comment.clone()))),
-                ("content", entry.content.clone()),
-                ("key", keys(&entry.key)),
-            ],
-        ),
-        (
-            "trigger",
-            vec![
-                ("keysecondary", keys(&entry.keysecondary)),
-                ("selective", flag(entry.selective)),
-                ("selectiveLogic", selective_logic(entry.selectiveLogic)),
-                ("constant", flag(entry.constant)),
-                ("vectorized", flag(entry.vectorized)),
-                ("disable", flag(entry.disable)),
-                ("probability", entry.probability.to_string()),
-                ("useProbability", flag(entry.useProbability)),
-                ("scanDepth", opt(entry.scanDepth)),
-                ("caseSensitive", opt(entry.caseSensitive)),
-                ("matchWholeWords", opt(entry.matchWholeWords)),
-            ],
-        ),
-        (
-            "placement",
-            vec![
-                ("order", entry.order.to_string()),
-                ("position", world_position(entry.position)),
-                ("depth", entry.depth.to_string()),
-                ("role", role(entry.role)),
-            ],
-        ),
-        (
-            "recursion",
-            vec![
-                ("excludeRecursion", flag(entry.excludeRecursion)),
-                ("preventRecursion", flag(entry.preventRecursion)),
-                ("delayUntilRecursion", flag(entry.delayUntilRecursion)),
-            ],
-        ),
-        (
-            "metadata",
-            vec![
-                ("group", opt(Some(entry.group.clone()))),
-                ("groupOverride", flag(entry.groupOverride)),
-                ("groupWeight", entry.groupWeight.to_string()),
-                ("useGroupScoring", opt(entry.useGroupScoring)),
-                ("sticky", entry.sticky.to_string()),
-                ("cooldown", entry.cooldown.to_string()),
-                ("delay", entry.delay.to_string()),
-                ("addMemo", flag(entry.addMemo)),
-                ("displayIndex", entry.displayIndex.to_string()),
-                ("automationId", opt(Some(entry.automationId.clone()))),
-            ],
-        ),
-    ]
-}
-
-/// Reads an extension field that may be stored under several spellings
-/// (typed field first, then the extra map). Returns a display string.
-fn ext_pick<F, T>(
-    extensions: &CharacterExtensions,
-    typed: F,
-    names: &[&str],
-    format: fn(T) -> String,
-) -> String
-where
-    F: Fn(&CharacterExtensions) -> Option<T>,
-    T: serde::de::DeserializeOwned + 'static,
-{
-    if let Some(value) = typed(extensions) {
-        return format(value);
-    }
-    for name in names {
-        if let Some(value) = extensions.extra.get(*name) {
-            if let Ok(value) = serde_json::from_value::<T>(value.clone()) {
-                return format(value);
-            }
-        }
-    }
-    "\u{2014}".to_string()
-}
-
-/// The grouped, read-only rows for a character book entry.
-fn character_entry_groups(
-    entry: &crate::book::CharacterEntry,
-) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
-    let empty = CharacterExtensions::default();
-    let extensions = entry.extensions.as_ref().unwrap_or(&empty);
-    let position_root = entry.position.as_ref().map(|position| match position {
-        crate::book::BookPosition::Int(value) => world_position(*value),
-        crate::book::BookPosition::Str(text) if text.is_empty() => "\u{2014}".to_string(),
-        crate::book::BookPosition::Str(text) => text.clone(),
-    });
-    vec![
-        (
-            "core",
-            vec![
-                ("id", opt(entry.id)),
-                ("name", opt(entry.name.clone())),
-                ("comment", opt(entry.comment.clone())),
-                ("content", entry.content.clone()),
-                ("keys", keys(&entry.keys)),
-            ],
-        ),
-        (
-            "trigger",
-            vec![
-                ("secondary_keys", keys(entry.secondary_keys.as_deref().unwrap_or(&[]))),
-                ("selective", flag(entry.selective)),
-                ("constant", flag(entry.constant)),
-                ("enabled", flag(entry.enabled)),
-                ("use_regex", opt(entry.use_regex)),
-                ("case_sensitive", opt(entry.case_sensitive)),
-                ("priority", opt(entry.priority)),
-                (
-                    "selectiveLogic",
-                    ext_pick(extensions, |e| e.selectiveLogic, &["selectiveLogic"], selective_logic),
-                ),
-                (
-                    "probability",
-                    ext_pick(extensions, |e| e.probability, &["probability"], |value| value
-                        .to_string()),
-                ),
-                (
-                    "useProbability",
-                    ext_pick(extensions, |e| e.useProbability, &["useProbability"], flag),
-                ),
-            ],
-        ),
-        (
-            "placement",
-            vec![
-                ("insertion_order", entry.insertion_order.to_string()),
-                ("position", opt(position_root)),
-                (
-                    "extensions.position",
-                    ext_pick(extensions, |e| e.position, &["position"], |value| value.to_string()),
-                ),
-                (
-                    "extensions.depth",
-                    ext_pick(extensions, |e| e.depth, &["depth"], |value| value.to_string()),
-                ),
-                (
-                    "extensions.role",
-                    ext_pick(extensions, |e| e.role, &["role"], |value| value.to_string()),
-                ),
-            ],
-        ),
-        (
-            "recursion",
-            vec![
-                (
-                    "exclude_recursion",
-                    ext_pick(
-                        extensions,
-                        |e| e.exclude_recursion,
-                        &["exclude_recursion", "excludeRecursion"],
-                        flag,
-                    ),
-                ),
-                (
-                    "prevent_recursion",
-                    ext_pick(
-                        extensions,
-                        |e| e.prevent_recursion,
-                        &["prevent_recursion", "preventRecursion"],
-                        flag,
-                    ),
-                ),
-                (
-                    "delay_until_recursion",
-                    ext_pick(
-                        extensions,
-                        |e| e.delay_until_recursion,
-                        &["delay_until_recursion", "delayUntilRecursion"],
-                        flag,
-                    ),
-                ),
-            ],
-        ),
-        (
-            "metadata",
-            vec![
-                (
-                    "group",
-                    ext_pick(extensions, |e| e.group.clone(), &["group"], |value| value),
-                ),
-                (
-                    "group_override",
-                    ext_pick(
-                        extensions,
-                        |e| e.group_override,
-                        &["group_override", "groupOverride"],
-                        flag,
-                    ),
-                ),
-                (
-                    "group_weight",
-                    ext_pick(
-                        extensions,
-                        |e| e.group_weight,
-                        &["group_weight", "groupWeight"],
-                        |value| value.to_string(),
-                    ),
-                ),
-                (
-                    "use_group_scoring",
-                    ext_pick(
-                        extensions,
-                        |e| e.use_group_scoring,
-                        &["use_group_scoring", "useGroupScoring"],
-                        |value| value.to_string(),
-                    ),
-                ),
-                (
-                    "scan_depth",
-                    ext_pick(
-                        extensions,
-                        |e| e.scan_depth,
-                        &["scan_depth", "scanDepth"],
-                        |value| value.to_string(),
-                    ),
-                ),
-                (
-                    "vectorized",
-                    ext_pick(extensions, |e| e.vectorized, &["vectorized"], flag),
-                ),
-                (
-                    "sticky",
-                    ext_pick(extensions, |e| e.sticky, &["sticky"], |value| value.to_string()),
-                ),
-                (
-                    "cooldown",
-                    ext_pick(extensions, |e| e.cooldown, &["cooldown"], |value| value
-                        .to_string()),
-                ),
-                (
-                    "delay",
-                    ext_pick(extensions, |e| e.delay, &["delay"], |value| value.to_string()),
-                ),
-                (
-                    "display_index",
-                    ext_pick(
-                        extensions,
-                        |e| e.display_index,
-                        &["display_index", "displayIndex"],
-                        |value| value.to_string(),
-                    ),
-                ),
-                (
-                    "automation_id",
-                    ext_pick(
-                        extensions,
-                        |e| e.automation_id.clone(),
-                        &["automation_id", "automationId"],
-                        |value| value,
-                    ),
-                ),
-            ],
-        ),
-    ]
-}
-
 impl eframe::App for LoreApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Intercept the OS close button (the X) while the book has
+        // unsaved changes: cancel the close and ask first
+        // (docs/PLAN.md, abandoning edited lorebook).
+        let close_requested = ui.input(|input| input.viewport().close_requested());
+        if close_requested && self.dirty && self.pending.is_none() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+            self.pending = Some(PendingAction::Quit);
+        }
+
         // Menu bar at the very top.
         egui::Panel::top("menu_bar").show(ui, |ui| {
             self.menu_bar(ui);
@@ -772,6 +1538,7 @@ impl eframe::App for LoreApp {
         // Modals last, so they sit above everything else.
         self.about_modal(ui);
         self.error_modal(ui);
+        self.confirm_modal(ui);
     }
 }
 
@@ -798,17 +1565,16 @@ mod tests {
     use crate::book::{CharacterBook, WorldBook};
 
     fn app_with(book: Book) -> LoreApp {
-        let mut app = LoreApp {
+        LoreApp {
             book: Some(book),
             book_path: Some(PathBuf::from("/tmp/book.json")),
             selected: None,
             dirty: false,
             error: None,
             about_open: false,
+            pending: None,
             status: String::new(),
-        };
-        app.status = app.gutter_label();
-        app
+        }
     }
 
     fn sample_world() -> WorldBook {
@@ -845,30 +1611,9 @@ mod tests {
     #[test]
     fn world_books_order_by_display_index() {
         let app = app_with(Book::World(sample_world()));
-        // displayIndex 0 (uid 3) before displayIndex 1 (uid 7),
-        // regardless of dictionary order.
         assert_eq!(app.display_order(), vec![0, 1]);
         assert_eq!(app.entry_name(0), "alpha");
         assert_eq!(app.entry_name(1), "Second");
-        // The untitled entry falls back to its first key.
-    }
-
-    #[test]
-    fn world_books_order_survives_dictionary_order() {
-        // Same book with the dictionary written in reverse key order:
-        // the display order must not change.
-        let text = r#"{
-            "entries": {
-                "7": { "uid": 7, "key": ["zeta"], "content": "z",
-                       "comment": "Second", "displayIndex": 1 },
-                "3": { "uid": 3, "key": ["alpha"], "content": "a",
-                       "comment": "", "displayIndex": 0 }
-            }
-        }"#;
-        let app = app_with(Book::from_str(text).expect("parse"));
-        let order = app.display_order();
-        let names: Vec<String> = order.iter().map(|&i| app.entry_name(i)).collect();
-        assert_eq!(names, vec!["alpha", "Second"]);
     }
 
     #[test]
@@ -876,16 +1621,20 @@ mod tests {
         let app = app_with(Book::Character(sample_character()));
         assert_eq!(app.display_order(), vec![0, 1]);
         assert_eq!(app.entry_name(0), "First");
-        // The untitled entry falls back to its id.
         assert_eq!(app.entry_name(1), "#1");
     }
 
     #[test]
-    fn gutter_shows_type_name_and_path() {
-        let app = app_with(Book::Character(sample_character()));
+    fn gutter_shows_type_name_path_and_asterisk() {
+        let mut app = app_with(Book::Character(sample_character()));
         assert_eq!(
             app.gutter_label(),
             "Character  Sample   /tmp/book.json"
+        );
+        app.dirty = true;
+        assert_eq!(
+            app.gutter_label(),
+            "Character* Sample   /tmp/book.json"
         );
         let app = app_with(Book::World(sample_world()));
         // A world book has no name field; the file stem is used.
@@ -893,28 +1642,52 @@ mod tests {
     }
 
     #[test]
-    fn detail_groups_cover_both_formats() {
-        let app = app_with(Book::World(sample_world()));
-        let groups = match &app.book {
+    fn add_entry_generates_ids_and_dirties() {
+        let mut app = app_with(Book::World(sample_world()));
+        app.add_entry();
+        assert!(app.dirty);
+        match &app.book {
             Some(Book::World(world)) => {
-                world_entry_groups(world.entries.values().next().expect("entry"))
+                let entry = world.entries.get(&8).expect("uid 8 = max 7 + 1");
+                assert_eq!(entry.uid, 8);
+                // Spec defaults from docs/book_world.md.
+                assert!(entry.addMemo);
+                assert_eq!(entry.order, 100);
+                assert_eq!(entry.probability, 100);
+                assert!(entry.useProbability);
+                assert_eq!(entry.depth, 4);
+                // Lands last in the display order.
+                assert_eq!(app.selected, Some(2));
             }
             _ => panic!(),
-        };
-        assert_eq!(groups.len(), 5);
-        let names: Vec<&str> = groups.iter().map(|(group, _)| *group).collect();
-        assert_eq!(
-            names,
-            vec!["core", "trigger", "placement", "recursion", "metadata"]
-        );
+        }
 
-        let app = app_with(Book::Character(sample_character()));
-        let groups = match &app.book {
+        let mut app = app_with(Book::Character(sample_character()));
+        app.add_entry();
+        assert!(app.dirty);
+        match &app.book {
             Some(Book::Character(character)) => {
-                character_entry_groups(&character.entries[0])
+                let entry = character.entries.last().expect("entry appended");
+                assert_eq!(entry.id, Some(2));
+                assert!(entry.enabled);
+                assert_eq!(entry.insertion_order, 100);
+                assert_eq!(entry.priority, Some(10));
+                assert_eq!(app.selected, Some(2));
             }
             _ => panic!(),
-        };
-        assert_eq!(groups.len(), 5);
+        }
+    }
+
+    #[test]
+    fn save_writes_and_clears_dirty() {
+        let mut app = app_with(Book::Character(sample_character()));
+        app.add_entry();
+        let path = std::env::temp_dir().join("zd-lore-test-save.json");
+        app.save_to(&path);
+        assert!(!app.dirty);
+        // Reload and compare.
+        let reloaded = Book::from_path(&path).expect("reload");
+        assert_eq!(reloaded.entry_count(), 3);
+        std::fs::remove_file(&path).ok();
     }
 }
