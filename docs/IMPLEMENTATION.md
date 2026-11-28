@@ -15,7 +15,7 @@ naming the stage.
 | :---: | :---------- | :-------- |
 | 1     | skeleton    | built (v0.1.0) |
 | 2     | data model  | built (v0.1.1) |
-| 3     | viewing     | not started |
+| 3     | viewing     | built (v0.1.2) |
 | 4     | editing     | not started |
 | 5     | new book    | not started |
 | 6     | conversion  | not started |
