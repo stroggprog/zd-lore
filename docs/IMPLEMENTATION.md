@@ -14,7 +14,7 @@ naming the stage.
 | stage | name        | state     |
 | :---: | :---------- | :-------- |
 | 1     | skeleton    | built (v0.1.0) |
-| 2     | data model  | not started |
+| 2     | data model  | built (v0.1.1) |
 | 3     | viewing     | not started |
 | 4     | editing     | not started |
 | 5     | new book    | not started |
