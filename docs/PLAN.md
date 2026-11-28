@@ -89,6 +89,7 @@ Rust with egui/eframe. Deliberate choices:
 - world_book definition is found in the file 'docs/book_world.md'
 - character_book definition is in 'docs/book_character.md'
 - differences between the two formats are defined in 'docs/book_differences.md'
+- the build order and progress tracker is 'docs/IMPLEMENTATION.md'
 
 ## conversion
 
