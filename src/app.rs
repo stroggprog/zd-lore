@@ -439,6 +439,11 @@ impl LoreApp {
     /// Apply the light/dark visuals matching the selected theme and
     /// make the window chrome follow it (docs/PLAN.md, theme menu);
     /// applied when the effective state changes.
+    ///
+    /// For System the chrome variant is driven by the detected OS
+    /// colour-scheme, same as the content: winit 0.30's X11 backend
+    /// pins `set_theme(None)` to the dark variant, so SystemDefault
+    /// would never follow the system.
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let dark = self.effective_dark();
         if self.applied_dark != Some(dark) {
@@ -447,12 +452,11 @@ impl LoreApp {
             } else {
                 egui::Visuals::light()
             });
-            let chrome = match self.theme {
-                Theme::System => egui::SystemTheme::SystemDefault,
-                Theme::Light => egui::SystemTheme::Light,
-                Theme::Dark => egui::SystemTheme::Dark,
-            };
-            ctx.send_viewport_cmd(ViewportCommand::SetTheme(chrome));
+            ctx.send_viewport_cmd(ViewportCommand::SetTheme(if dark {
+                egui::SystemTheme::Dark
+            } else {
+                egui::SystemTheme::Light
+            }));
             self.applied_dark = Some(dark);
         }
     }
