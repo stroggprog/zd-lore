@@ -4884,7 +4884,7 @@ dependencies = [
 
 [[package]]
 name = "zd-lore"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "clap",
  "dark-light",

@@ -78,6 +78,16 @@ cargo build --release
 
 The application binary is `target/release/zd-lore`.
 
+Cross-compiling for 64-bit Windows (needs the mingw-w64 toolchain,
+`x86_64-w64-mingw32-gcc`, and the rust target
+`rustup target add x86_64-pc-windows-gnu`):
+
+```sh
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+The Windows binary is `target/x86_64-pc-windows-gnu/release/zd-lore.exe`.
+
 ## Running
 
 ```sh
