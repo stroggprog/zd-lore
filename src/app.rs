@@ -387,12 +387,13 @@ impl LoreApp {
         strip_type_suffix(&name)
     }
 
-    /// The gutter label: book type, dirty asterisk (or blank space),
-    /// book name, file path (docs/PLAN.md, visual layout). A new book
-    /// has no name or file yet.
-    fn gutter_label(&self) -> String {
+    /// The gutter's three fields: book type (with dirty asterisk),
+    /// book name, and file path. All empty when no book is loaded
+    /// (docs/PLAN.md, visual layout). A new book has no name or file
+    /// yet.
+    fn gutter_parts(&self) -> (String, String, String) {
         let Some(book) = &self.book else {
-            return String::new();
+            return (String::new(), String::new(), String::new());
         };
         let type_word = match book.book_type() {
             BookType::World => "World",
@@ -408,7 +409,11 @@ impl LoreApp {
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "(unsaved)".to_string());
-        format!("{type_word}{asterisk} {name}   {path}")
+        (
+            format!("{type_word}{asterisk}"),
+            name,
+            path,
+        )
     }
 
     /// The status bar message.
@@ -1632,11 +1637,20 @@ impl eframe::App for LoreApp {
         });
 
         // Gutter beneath the menu bar: book type, dirty asterisk,
-        // book name, file path (docs/PLAN.md, visual layout).
+        // book name, file path, separated by vertical rules
+        // (docs/PLAN.md, visual layout).
         egui::Panel::top("gutter").show(ui, |ui| {
             ui.set_min_height(ui.spacing().interact_size.y);
+            let (type_field, name, path) = self.gutter_parts();
+            if type_field.is_empty() {
+                return;
+            }
             ui.horizontal(|ui| {
-                ui.label(self.gutter_label());
+                ui.label(type_field);
+                ui.separator();
+                ui.label(name);
+                ui.separator();
+                ui.label(path);
             });
         });
 
@@ -1754,22 +1768,44 @@ mod tests {
     fn gutter_shows_type_name_path_and_asterisk() {
         let mut app = app_with(Book::Character(sample_character()));
         assert_eq!(
-            app.gutter_label(),
-            "Character  Sample   /tmp/book.json"
+            app.gutter_parts(),
+            (
+                "Character ".to_string(),
+                "Sample".to_string(),
+                "/tmp/book.json".to_string()
+            )
         );
         app.dirty = true;
         assert_eq!(
-            app.gutter_label(),
-            "Character* Sample   /tmp/book.json"
+            app.gutter_parts(),
+            (
+                "Character*".to_string(),
+                "Sample".to_string(),
+                "/tmp/book.json".to_string()
+            )
         );
         let app = app_with(Book::World(sample_world()));
         // A world book has no name field; the file stem is used.
-        assert_eq!(app.gutter_label(), "World  book   /tmp/book.json");
+        assert_eq!(
+            app.gutter_parts(),
+            (
+                "World ".to_string(),
+                "book".to_string(),
+                "/tmp/book.json".to_string()
+            )
+        );
         // A type suffix in the file name is trimmed from the display
         // (the gutter's first field shows the type).
         let mut app = app_with(Book::World(sample_world()));
         app.book_path = Some(PathBuf::from("/tmp/lore.world.json"));
-        assert_eq!(app.gutter_label(), "World  lore   /tmp/lore.world.json");
+        assert_eq!(
+            app.gutter_parts(),
+            (
+                "World ".to_string(),
+                "lore".to_string(),
+                "/tmp/lore.world.json".to_string()
+            )
+        );
     }
 
     #[test]
@@ -1859,7 +1895,14 @@ mod tests {
             _ => panic!("expected world book"),
         }
         // The gutter marks it unsaved.
-        assert_eq!(app.gutter_label(), "World* new book   (unsaved)");
+        assert_eq!(
+            app.gutter_parts(),
+            (
+                "World*".to_string(),
+                "new book".to_string(),
+                "(unsaved)".to_string()
+            )
+        );
 
         // Character book: seed entry with id 0.
         app.create_new_book(BookType::Character);
@@ -1875,7 +1918,14 @@ mod tests {
             }
             _ => panic!("expected character book"),
         }
-        assert_eq!(app.gutter_label(), "Character* new book   (unsaved)");
+        assert_eq!(
+            app.gutter_parts(),
+            (
+                "Character*".to_string(),
+                "new book".to_string(),
+                "(unsaved)".to_string()
+            )
+        );
 
         // Save As (no dialog involved here) puts it on disk; save_to
         // enforces the '.<type>.json' name (docs/PLAN.md), so the book
