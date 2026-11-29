@@ -803,14 +803,11 @@ fn char_position_value(stored: Option<&BookPosition>) -> i64 {
     }
 }
 
-/// The value written when the dropdown changes: the specification
-/// string form (docs/PLAN.md).
+/// The value written when the dropdown changes: the integer form
+/// (0 = before char, 1 = after char), which SillyTavern and AICC both
+/// accept, and which keeps large files smaller.
 fn char_position_write(value: i64) -> BookPosition {
-    BookPosition::Str(if value == 1 {
-        "after_char".to_string()
-    } else {
-        "before_char".to_string()
-    })
+    BookPosition::Int(value)
 }
 
 /// An optional extension field row: shows the value stored in the
@@ -1578,8 +1575,9 @@ mod tests {
         assert_eq!(char_position_value(Some(&BookPosition::Str(String::new()))), 0);
         assert_eq!(char_position_value(Some(&BookPosition::Int(7))), 0);
         assert_eq!(char_position_value(Some(&BookPosition::Str("odd".into()))), 0);
-        // Saving writes the specification string form.
-        assert_eq!(char_position_write(0), BookPosition::Str("before_char".into()));
-        assert_eq!(char_position_write(1), BookPosition::Str("after_char".into()));
+        // Saving writes the integer form (smaller files; accepted by
+        // SillyTavern and AICC alike).
+        assert_eq!(char_position_write(0), BookPosition::Int(0));
+        assert_eq!(char_position_write(1), BookPosition::Int(1));
     }
 }

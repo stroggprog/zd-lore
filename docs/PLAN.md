@@ -61,8 +61,9 @@ Rust with egui/eframe. Deliberate choices:
 - character_book root `position` is a two-value dropdown ('before
   char' / 'after char'); only 0, 1, 'before_char' and 'after_char'
   are recognised, anything else is treated as the default, and
-  saving writes the specification string form; setting it also sets
-  the numerical `extensions.position` accordingly
+  saving writes the integer form (0 / 1), which SillyTavern and AICC
+  both accept; setting it also sets the numerical
+  `extensions.position` accordingly
   (docs/book_differences.md, placement handling), and
   `extensions.position` is not displayed since it means the same
   thing

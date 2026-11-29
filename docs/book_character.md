@@ -107,7 +107,7 @@
 | `secondary_keys` | `string[]` | No | `[]` | Secondary filter keywords used when `selective` is `true`. |
 | `selective` | `boolean` | No | `false` | Enables `secondary_keys` filtering. |
 | `constant` | `boolean` | No | `false` | `true`: Always active regardless of keyword matches. |
-| `position` | `string` | No | `"before_char"` | V2/V3 standard placement (`"before_char"` or `"after_char"`). Overridden by `extensions.position` in SillyTavern. |
+| `position` | `string` \| `integer` | No | `"before_char"` | V2/V3 standard placement (`"before_char"` or `"after_char"`). SillyTavern and AICC also accept the integer form (`0` = before char, `1` = after char) — zd-lore writes the integer form. Overridden by `extensions.position` in SillyTavern. |
 | `name` | `string` | No | `""` | Entry title/identifier in V2/V3 spec. |
 | `comment` | `string` | No | `""` | UI memo/comment (SillyTavern maps this to World Info `comment`). |
 | `id` | `integer` | No | `0` | Numeric entry ID (equivalent to World Info `uid`). |
