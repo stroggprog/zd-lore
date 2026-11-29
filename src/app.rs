@@ -116,6 +116,13 @@ struct LoreApp {
     system_dark: bool,
     /// The dark/light state currently applied to egui's visuals.
     applied_dark: Option<bool>,
+    /// Whether the window has been focused at least once; the chrome
+    /// command is deferred until then because a SetTheme sent in the
+    /// very first frame is lost by the window manager.
+    been_focused: bool,
+    /// A chrome theme waiting to be applied once the window is
+    /// focused.
+    chrome_pending: Option<egui::SystemTheme>,
     /// The current status bar message.
     status: String,
 }
@@ -137,6 +144,8 @@ impl LoreApp {
             theme,
             system_dark,
             applied_dark: None,
+            been_focused: false,
+            chrome_pending: None,
             status: "ready".to_string(),
         };
         if let Some(path) = args.file {
@@ -444,6 +453,11 @@ impl LoreApp {
     /// colour-scheme, same as the content: winit 0.30's X11 backend
     /// pins `set_theme(None)` to the dark variant, so SystemDefault
     /// would never follow the system.
+    ///
+    /// The chrome command itself is deferred until the window has
+    /// been focused once: a SetTheme sent in the very first frame is
+    /// applied before the window is mapped and lost by the window
+    /// manager.
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let dark = self.effective_dark();
         if self.applied_dark != Some(dark) {
@@ -452,12 +466,28 @@ impl LoreApp {
             } else {
                 egui::Visuals::light()
             });
-            ctx.send_viewport_cmd(ViewportCommand::SetTheme(if dark {
+            let chrome = if dark {
                 egui::SystemTheme::Dark
             } else {
                 egui::SystemTheme::Light
-            }));
+            };
+            self.chrome_pending = Some(chrome);
             self.applied_dark = Some(dark);
+        }
+    }
+
+    /// Send a pending chrome command once the window is focused, or
+    /// shortly after startup as a fallback (an unfocused window would
+    /// otherwise keep the stale chrome until first focus).
+    fn flush_chrome(&mut self, ctx: &egui::Context, focused: bool) {
+        if focused {
+            self.been_focused = true;
+        }
+        let fallback = ctx.input(|input| input.time) > 2.0;
+        if (self.been_focused || fallback) && self.chrome_pending.is_some() {
+            if let Some(chrome) = self.chrome_pending.take() {
+                ctx.send_viewport_cmd(ViewportCommand::SetTheme(chrome));
+            }
         }
     }
 
@@ -1830,8 +1860,9 @@ impl eframe::App for LoreApp {
             self.system_dark = detect_system_dark();
         }
         // Light/dark visuals and window chrome follow the selected
-        // theme.
+        // theme; the chrome command waits for focus.
         self.apply_theme(ui.ctx());
+        self.flush_chrome(ui.ctx(), ui.input(|input| input.viewport().focused).unwrap_or(false));
 
         // Intercept the OS close button (the X) while the book has
         // unsaved changes: cancel the close and ask first
@@ -1937,6 +1968,8 @@ mod tests {
             theme: Theme::System,
             system_dark: true,
             applied_dark: None,
+            been_focused: false,
+            chrome_pending: None,
             status: String::new(),
         }
     }
@@ -2106,6 +2139,8 @@ mod tests {
             theme: Theme::System,
             system_dark: true,
             applied_dark: None,
+            been_focused: false,
+            chrome_pending: None,
             status: String::new(),
         };
         app.create_new_book(BookType::World);
