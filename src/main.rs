@@ -7,6 +7,7 @@
 #[allow(dead_code)] // wired into the GUI in stage 3
 mod book;
 mod app;
+mod convert;
 mod version;
 
 fn main() -> eframe::Result {

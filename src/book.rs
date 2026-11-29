@@ -370,6 +370,8 @@ pub struct CharacterExtensions {
     pub cooldown: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addMemo: Option<bool>,
     #[serde(flatten, default, skip_serializing_if = "Map::is_empty")]
     pub extra: Map<String, Value>,
 }

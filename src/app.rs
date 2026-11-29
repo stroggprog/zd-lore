@@ -218,9 +218,30 @@ impl LoreApp {
         }
     }
 
+    /// Convert the loaded book to the other format (docs/PLAN.md,
+    /// conversion): the converted book replaces the in-memory one
+    /// (asterisk set if not already), and a Save As dialogue is
+    /// offered which the user can refuse.
+    fn convert_to(&mut self, target: BookType) {
+        let Some(book) = self.book.as_ref() else {
+            return;
+        };
+        let converted = crate::convert::convert(book, target);
+        let count = converted.entry_count();
+        self.book = Some(converted);
+        self.selected = None;
+        self.shown_entry = None;
+        self.dirty = true;
+        let type_word = match target {
+            BookType::World => "world",
+            BookType::Character => "character",
+        };
+        self.status = format!("converted to {} book ({} entries)", type_word, count);
+        // Offer Save As; refusing keeps the converted book in memory.
+        self.save_as_flow();
+    }
+
     /// The Save As dialog: pick a destination, then save there. The
-    /// chosen path becomes the book's path. Returns whether the save
-    /// happened (the user may refuse the dialog).
     fn save_as_flow(&mut self) -> bool {
         if self.book.is_none() {
             return false;
@@ -614,16 +635,28 @@ impl LoreApp {
                 }
                 ui.separator();
                 if ui
-                    .add_enabled(false, egui::Button::new("Convert to world book\u{2026}"))
+                    .add_enabled(
+                        self.book
+                            .as_ref()
+                            .is_some_and(|book| book.book_type() == BookType::Character),
+                        egui::Button::new("Convert to world book\u{2026}"),
+                    )
                     .clicked()
                 {
                     ui.close();
+                    self.convert_to(BookType::World);
                 }
                 if ui
-                    .add_enabled(false, egui::Button::new("Convert to character book\u{2026}"))
+                    .add_enabled(
+                        self.book
+                            .as_ref()
+                            .is_some_and(|book| book.book_type() == BookType::World),
+                        egui::Button::new("Convert to character book\u{2026}"),
+                    )
                     .clicked()
                 {
                     ui.close();
+                    self.convert_to(BookType::Character);
                 }
                 ui.separator();
                 if ui.button("Quit").clicked() {
