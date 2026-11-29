@@ -8,6 +8,7 @@
 mod book;
 mod app;
 mod convert;
+mod update;
 mod version;
 
 fn main() -> eframe::Result {

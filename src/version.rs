@@ -18,7 +18,7 @@ impl Version {
     pub const CURRENT: Version = Version {
         major: 0,
         minor: 1,
-        build: 16,
+        build: 17,
     };
 
     pub fn as_string(self) -> String {
@@ -33,32 +33,10 @@ mod tests {
     #[test]
     fn cargo_manifest_version_stays_in_sync() {
         let manifest = include_str!("../Cargo.toml");
-        let version = manifest_package_version(manifest)
+        let version = crate::update::parse_package_version(manifest)
             .expect("Cargo.toml must declare a version in [package]");
-        assert_eq!(version, Version::CURRENT.as_string());
-    }
-
-    /// Reads the `[package]` `version` key. Other sections (e.g.
-    /// dependencies) may have their own `version` keys; only the
-    /// `[package]` section counts.
-    fn manifest_package_version(manifest: &str) -> Option<String> {
-        let mut in_package = false;
-        for line in manifest.lines() {
-            let line = line.trim();
-            if line.starts_with('[') {
-                in_package = line == "[package]";
-                continue;
-            }
-            if in_package {
-                if let Some(rest) = line.strip_prefix("version") {
-                    let rest = rest.trim_start();
-                    if let Some(rest) = rest.strip_prefix('=') {
-                        let value = rest.trim().trim_matches('"');
-                        return Some(value.to_string());
-                    }
-                }
-            }
-        }
-        None
+        assert_eq!(version.0, Version::CURRENT.major);
+        assert_eq!(version.1, Version::CURRENT.minor);
+        assert_eq!(version.2, Version::CURRENT.build);
     }
 }

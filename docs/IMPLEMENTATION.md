@@ -19,7 +19,7 @@ naming the stage.
 | 4     | editing     | built (v0.1.4) |
 | 5     | new book    | built (v0.1.12) |
 | 6     | conversion  | built (v0.1.14) |
-| 7     | update check| not started |
+| 7     | update check| built (v0.1.17) |
 | 8     | polish      | not started |
 
 ---

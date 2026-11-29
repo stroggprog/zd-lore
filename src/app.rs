@@ -72,6 +72,11 @@ struct LoreApp {
     /// The entry index the right pane last displayed; when it
     /// changes, the detail scroll area resets to the top.
     shown_entry: Option<usize>,
+    /// A running update check (docs/PLAN.md, versioning): receives the
+    /// outcome from the background thread.
+    updater: Option<std::sync::mpsc::Receiver<(String, bool)>>,
+    /// The last update-check outcome, shown in the About dialog.
+    update_result: Option<(String, bool)>,
     /// The current status bar message.
     status: String,
 }
@@ -88,6 +93,8 @@ impl LoreApp {
             pending: None,
             new_dialog_open: false,
             shown_entry: None,
+            updater: None,
+            update_result: None,
             status: "ready".to_string(),
         };
         if let Some(path) = args.file {
@@ -498,12 +505,16 @@ impl LoreApp {
         }
     }
 
-    /// The modal About dialog (name and version; the update check is
-    /// stage 7).
+    /// The modal About dialog (name and version, plus the update
+    /// check; docs/PLAN.md, versioning).
     fn about_modal(&mut self, ui: &mut egui::Ui) {
         if !self.about_open {
             return;
         }
+        let checking = self.updater.is_some();
+        let result = self.update_result.clone();
+        let warn = ui.visuals().warn_fg_color;
+        let mut start_check = false;
         let response = Modal::new(ui.make_persistent_id("about_modal")).show(ui.ctx(), |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(4.0);
@@ -512,14 +523,76 @@ impl LoreApp {
                 ui.label(format!("Version {}", Version::CURRENT.as_string()));
                 ui.weak("A cross-platform viewer and editor for SillyTavern and AICC lorebooks");
                 ui.add_space(8.0);
+                let check_button = ui.add_enabled_ui(!checking, |ui| {
+                    ui.button("Check 4 Update").on_hover_text(
+                        "Compare this build with the version in the repository's Cargo.toml",
+                    )
+                });
+                if check_button.inner.clicked() {
+                    start_check = true;
+                }
+                if checking {
+                    ui.spinner();
+                    ui.weak("Checking\u{2026}");
+                }
+                if let Some((message, is_error)) = &result {
+                    ui.add_space(4.0);
+                    if *is_error {
+                        ui.colored_label(warn, message);
+                    } else {
+                        ui.label(message);
+                    }
+                }
+                ui.add_space(8.0);
                 if ui.button("Close").clicked() {
                     ui.close();
                 }
                 ui.add_space(4.0);
             });
         });
+        if start_check {
+            self.start_update_check(ui);
+        }
         if response.should_close() {
             self.about_open = false;
+        }
+    }
+
+    /// Start a background update check; a re-check while one is
+    /// running is ignored (docs/PLAN.md, versioning).
+    fn start_update_check(&mut self, ui: &mut egui::Ui) {
+        if self.updater.is_some() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ui.ctx().clone();
+        std::thread::spawn(move || {
+            let outcome = crate::update::check_outcome();
+            let _ = sender.send(outcome);
+            ctx.request_repaint();
+        });
+        self.updater = Some(receiver);
+        self.update_result = None;
+        ui.ctx().request_repaint();
+    }
+
+    /// Poll the running update check; the outcome is mirrored to the
+    /// status bar so it survives closing the About dialog
+    /// (docs/PLAN.md, versioning).
+    fn poll_update(&mut self) {
+        let Some(receiver) = &self.updater else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(result) => {
+                self.updater = None;
+                self.status = result.0.clone();
+                self.update_result = Some(result);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.updater = None;
+            }
         }
     }
 
@@ -1622,6 +1695,9 @@ fn opt<T: std::fmt::Display>(value: Option<T>) -> String {
 
 impl eframe::App for LoreApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Poll a running update check (docs/PLAN.md, versioning).
+        self.poll_update();
+
         // Intercept the OS close button (the X) while the book has
         // unsaved changes: cancel the close and ask first
         // (docs/PLAN.md, abandoning edited lorebook).
@@ -1713,6 +1789,8 @@ mod tests {
             pending: None,
             new_dialog_open: false,
             shown_entry: None,
+            updater: None,
+            update_result: None,
             status: String::new(),
         }
     }
@@ -1877,6 +1955,8 @@ mod tests {
             pending: None,
             new_dialog_open: false,
             shown_entry: None,
+            updater: None,
+            update_result: None,
             status: String::new(),
         };
         app.create_new_book(BookType::World);
