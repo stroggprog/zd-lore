@@ -77,6 +77,11 @@ struct LoreApp {
     updater: Option<std::sync::mpsc::Receiver<(String, bool)>>,
     /// The last update-check outcome, shown in the About dialog.
     update_result: Option<(String, bool)>,
+    /// Whether the OS is in dark mode, detected at startup via
+    /// `dark-light` (docs/IMPLEMENTATION.md, stage 8).
+    system_dark: bool,
+    /// The dark/light state currently applied to egui's visuals.
+    applied_dark: Option<bool>,
     /// The current status bar message.
     status: String,
 }
@@ -95,6 +100,11 @@ impl LoreApp {
             shown_entry: None,
             updater: None,
             update_result: None,
+            system_dark: dark_light::detect()
+                .map(|mode| mode == dark_light::Mode::Dark)
+                // Unspecified or undetectable: assume dark.
+                .unwrap_or(true),
+            applied_dark: None,
             status: "ready".to_string(),
         };
         if let Some(path) = args.file {
@@ -394,6 +404,20 @@ impl LoreApp {
         strip_type_suffix(&name)
     }
 
+    /// Apply the light/dark visuals matching the OS theme
+    /// (docs/IMPLEMENTATION.md, stage 8); applied once, when needed.
+    fn apply_theme(&mut self, ctx: &egui::Context) {
+        if self.applied_dark != Some(self.system_dark) {
+            let visuals = if self.system_dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
+            ctx.set_visuals(visuals);
+            self.applied_dark = Some(self.system_dark);
+        }
+    }
+
     /// The gutter's three fields: book type (with dirty asterisk),
     /// book name, and file path. All empty when no book is loaded
     /// (docs/PLAN.md, visual layout). A new book has no name or file
@@ -414,7 +438,7 @@ impl LoreApp {
         let path = self
             .book_path
             .as_ref()
-            .map(|path| path.display().to_string())
+            .map(|path| shorten_path(&path.display().to_string(), 80))
             .unwrap_or_else(|| "(unsaved)".to_string());
         (
             format!("{type_word}{asterisk}"),
@@ -892,6 +916,40 @@ impl LoreApp {
             });
         });
     }
+}
+
+/// Shortens a long path for the gutter display: keeps whole leading
+/// and trailing segments around an ellipsis
+/// (docs/IMPLEMENTATION.md, stage 8).
+fn shorten_path(path: &str, max: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max {
+        return path.to_string();
+    }
+    let head_len = (max / 2).max(1);
+    // Cut the head back to the last '/' so it keeps whole segments.
+    let mut head_end = head_len.min(chars.len() - 1);
+    while head_end > 0 && chars[head_end] != '/' {
+        head_end -= 1;
+    }
+    if head_end == 0 {
+        head_end = head_len;
+    } else {
+        head_end += 1; // include the '/'
+    }
+    let tail_len = (max - head_end - 1).max(1); // one char for the ellipsis
+    // Start the tail at the first '/' after the cut so segments stay
+    // whole.
+    let mut tail_start = chars.len() - tail_len;
+    while tail_start < chars.len() && chars[tail_start] != '/' {
+        tail_start += 1;
+    }
+    if tail_start >= chars.len() {
+        tail_start = chars.len() - tail_len;
+    }
+    let head: String = chars[..head_end].iter().collect();
+    let tail: String = chars[tail_start..].iter().collect();
+    format!("{head}\u{2026}{tail}")
 }
 
 /// The file-name type suffix: 'world' for world books, 'chara' for
@@ -1697,6 +1755,9 @@ impl eframe::App for LoreApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Poll a running update check (docs/PLAN.md, versioning).
         self.poll_update();
+        // Light/dark visuals follow the OS theme (docs/IMPLEMENTATION.md,
+        // stage 8).
+        self.apply_theme(ui.ctx());
 
         // Intercept the OS close button (the X) while the book has
         // unsaved changes: cancel the close and ask first
@@ -1791,6 +1852,8 @@ mod tests {
             shown_entry: None,
             updater: None,
             update_result: None,
+            system_dark: true,
+            applied_dark: None,
             status: String::new(),
         }
     }
@@ -1957,6 +2020,8 @@ mod tests {
             shown_entry: None,
             updater: None,
             update_result: None,
+            system_dark: true,
+            applied_dark: None,
             status: String::new(),
         };
         app.create_new_book(BookType::World);
@@ -2088,6 +2153,26 @@ mod tests {
             Some(Path::new("/tmp/book.chara.json"))
         );
         std::fs::remove_file("/tmp/book.chara.json").ok();
+    }
+
+    #[test]
+    fn long_paths_are_shortened_for_the_gutter() {
+        // Short paths pass through unchanged.
+        assert_eq!(shorten_path("/tmp/book.json", 80), "/tmp/book.json");
+        // Long paths keep whole leading segments, an ellipsis, and the
+        // tail, within a sane bound.
+        let long = "/home/phil/SillyTavern/data/default-user/worlds/a-very-long-lorebook-name.world.json";
+        let short = shorten_path(long, 60);
+        assert!(short.chars().count() <= 80, "{short}");
+        assert!(short.starts_with("/home/"));
+        assert!(short.contains('\u{2026}'));
+        assert!(short.ends_with(".world.json"));
+        // The gutter uses the same shortening for its path field.
+        let mut app = app_with(Book::World(sample_world()));
+        app.book_path = Some(PathBuf::from(long));
+        let (type_field, _name, path) = app.gutter_parts();
+        assert_eq!(type_field, "World ");
+        assert_eq!(path, shorten_path(long, 80));
     }
 
     #[test]

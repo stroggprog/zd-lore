@@ -159,14 +159,20 @@ pub fn character_to_world(character: &CharacterBook) -> WorldBook {
             extra.insert("extensions".to_string(), Value::Object(map));
         }
     }
+    // The world dictionary is keyed by unique integer ids; duplicate
+    // (or negative) ids get the next free id so no entry is lost.
+    let mut used: std::collections::HashSet<u32> = std::collections::HashSet::new();
     WorldBook {
         entries: character
             .entries
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let uid = entry.id.unwrap_or(index as i64) as u32;
-                (uid, character_entry_to_world(entry, index as i64))
+                let mut uid = entry.id.unwrap_or(index as i64).max(0) as u32;
+                while !used.insert(uid) {
+                    uid += 1;
+                }
+                (uid, character_entry_to_world(entry, uid as i64))
             })
             .collect(),
         original_data,
@@ -174,7 +180,7 @@ pub fn character_to_world(character: &CharacterBook) -> WorldBook {
     }
 }
 
-fn character_entry_to_world(entry: &CharacterEntry, index: i64) -> WorldEntry {
+fn character_entry_to_world(entry: &CharacterEntry, uid: i64) -> WorldEntry {
     let extensions = entry.extensions.as_ref();
     let empty = CharacterExtensions::default();
     let extensions = extensions.unwrap_or(&empty);
@@ -195,7 +201,7 @@ fn character_entry_to_world(entry: &CharacterEntry, index: i64) -> WorldEntry {
         .or_else(|| entry.name.clone())
         .unwrap_or_default();
     WorldEntry {
-        uid: entry.id.unwrap_or(index),
+        uid,
         key: entry.keys.clone(),
         keysecondary: entry.secondary_keys.clone().unwrap_or_default(),
         comment,
@@ -226,7 +232,7 @@ fn character_entry_to_world(entry: &CharacterEntry, index: i64) -> WorldEntry {
         sticky: extensions.sticky.unwrap_or(0),
         cooldown: extensions.cooldown.unwrap_or(0),
         delay: extensions.delay.unwrap_or(0),
-        displayIndex: extensions.display_index.unwrap_or(index),
+        displayIndex: extensions.display_index.unwrap_or(uid),
         extra: entry.extra.clone(),
     }
 }
@@ -438,5 +444,69 @@ mod tests {
         assert_eq!(extensions.probability, Some(80));
         assert_eq!(extensions.display_index, Some(2));
         assert!(extensions.exclude_recursion == Some(true));
+    }
+
+    #[test]
+    fn duplicate_ids_are_made_unique() {
+        // Two entries with the same id (and one with none): none may
+        // be lost when building the world dictionary.
+        let text = r#"{
+            "name": "Dupes",
+            "entries": [
+                { "id": 4, "keys": ["a"], "content": "x", "enabled": true,
+                  "insertion_order": 100 },
+                { "id": 4, "keys": ["b"], "content": "y", "enabled": true,
+                  "insertion_order": 100 },
+                { "keys": ["c"], "content": "z", "enabled": true,
+                  "insertion_order": 100 }
+            ]
+        }"#;
+        let character = match Book::from_str(text).expect("parse") {
+            Book::Character(character) => character,
+            _ => panic!(),
+        };
+        let world = character_to_world(&character);
+        assert_eq!(world.entries.len(), 3, "no entry may be lost");
+        assert_eq!(world.entries[&4].key, vec!["a"]);
+        assert_eq!(world.entries[&5].key, vec!["b"]);
+        assert_eq!(world.entries[&2].key, vec!["c"]);
+    }
+
+    #[test]
+    fn empty_books_convert() {
+        let world = WorldBook::default();
+        let character = world_to_character(&world);
+        assert!(character.entries.is_empty());
+        let back = character_to_world(&character);
+        assert!(back.entries.is_empty());
+    }
+
+    #[test]
+    fn extreme_field_values_round_trip() {
+        let text = r#"{
+            "entries": {
+                "0": {
+                    "uid": 0,
+                    "key": ["émoji 📚", ""],
+                    "content": "very long … and unicode: 世界",
+                    "comment": "",
+                    "order": 9223372036854775807,
+                    "probability": 0,
+                    "useProbability": false,
+                    "depth": 0,
+                    "position": 7,
+                    "groupWeight": -5,
+                    "sticky": -1,
+                    "cooldown": -2,
+                    "delay": -3,
+                    "displayIndex": -9,
+                    "role": 2,
+                    "selectiveLogic": 3
+                }
+            }
+        }"#;
+        let book = Book::from_str(text).expect("parse");
+        let round = convert(&convert(&book, BookType::Character), BookType::World);
+        assert_eq!(book, round);
     }
 }
