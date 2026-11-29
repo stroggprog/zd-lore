@@ -55,7 +55,9 @@ Rust with egui/eframe. Deliberate choices:
 - id will be generated based on the last id in the book +1 when a new item is created
 - pane will be scrollable to incorporate all fields
 - fields will be grouped (core / trigger / placement / recursion / metadata)
-- show null-able extension fields with a "use global" state rather than a plain checkbox.
+- optional fields show the value stored in the data, or the default
+  from the format specification (docs/book_world.md,
+  docs/book_character.md) when the field is absent
 
 ## file menu
 

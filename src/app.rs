@@ -43,14 +43,6 @@ enum PendingAction {
     Open,
 }
 
-/// The outcome of a tri-state row: no change, switched to "use
-/// global" (cleared), or set to a concrete value.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Tri<T> {
-    NoChange,
-    Cleared,
-    Set(T),
-}
 
 /// The application state: at most one loaded book (docs/PLAN.md,
 /// visual layout).
@@ -794,113 +786,45 @@ const WORLD_POSITIONS: [(i64, &str); 8] = [
 const ROLES: [(i64, &str); 3] =
     [(0, "0 (System)"), (1, "1 (User)"), (2, "2 (Assistant)")];
 
-/// A tri-state row: a "use global" checkbox plus the value widget.
-/// `current.is_none()` means use-global; checking it off sets the
-/// default; checking it on clears. Returns the requested change.
-fn tri_row_bool(
+/// An optional extension field row: shows the value stored in the
+/// data, or the specification default when absent (docs/PLAN.md).
+/// Editing writes the value back explicitly and cleans up alternate
+/// spellings, so an edit never leaves stale duplicates.
+fn ext_flag_row(
     ui: &mut egui::Ui,
     label: &'static str,
-    current: Option<bool>,
+    extensions: &mut CharacterExtensions,
+    get: fn(&CharacterExtensions) -> Option<bool>,
+    set: impl FnOnce(&mut CharacterExtensions, Option<bool>),
+    names: &[&str],
     default: bool,
     dirty: &mut bool,
-) -> Tri<bool> {
-    let mut result = Tri::NoChange;
-    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-        row_label(ui, label);
-        let mut use_global = current.is_none();
-        if ui.checkbox(&mut use_global, "use global").changed() {
-            result = if use_global {
-                Tri::Cleared
-            } else {
-                Tri::Set(default)
-            };
-            *dirty = true;
-        }
-        if let Some(mut value) = current {
-            if ui.checkbox(&mut value, "").changed() {
-                result = Tri::Set(value);
-                *dirty = true;
-            }
-        } else {
-            ui.label(RichText::new("(global)").weak());
-        }
-    });
-    result
+) {
+    let mut value = ext_bool_or(extensions, get, names).unwrap_or(default);
+    if flag_row(ui, label, &mut value) {
+        set(extensions, Some(value));
+        drop_ext_extra(extensions, names);
+        *dirty = true;
+    }
 }
 
-/// Tri-state integer row (see `tri_row_bool`).
-fn tri_row_int(
+/// Optional extension integer row (see `ext_flag_row`).
+fn ext_int_row(
     ui: &mut egui::Ui,
     label: &'static str,
-    current: Option<i64>,
+    extensions: &mut CharacterExtensions,
+    get: fn(&CharacterExtensions) -> Option<i64>,
+    set: impl FnOnce(&mut CharacterExtensions, Option<i64>),
+    names: &[&str],
     default: i64,
     dirty: &mut bool,
-) -> Tri<i64> {
-    let mut result = Tri::NoChange;
-    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-        row_label(ui, label);
-        let mut use_global = current.is_none();
-        if ui.checkbox(&mut use_global, "use global").changed() {
-            result = if use_global {
-                Tri::Cleared
-            } else {
-                Tri::Set(default)
-            };
-            *dirty = true;
-        }
-        if let Some(mut value) = current {
-            if ui.add(egui::DragValue::new(&mut value)).changed() {
-                result = Tri::Set(value);
-                *dirty = true;
-            }
-        } else {
-            ui.label(RichText::new("(global)").weak());
-        }
-    });
-    result
-}
-
-/// Tri-state choice row (see `tri_row_bool`).
-fn tri_row_choice(
-    ui: &mut egui::Ui,
-    label: &'static str,
-    current: Option<i64>,
-    options: &[(i64, &str)],
-    default: i64,
-    dirty: &mut bool,
-) -> Tri<i64> {
-    let mut result = Tri::NoChange;
-    ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-        row_label(ui, label);
-        let mut use_global = current.is_none();
-        if ui.checkbox(&mut use_global, "use global").changed() {
-            result = if use_global {
-                Tri::Cleared
-            } else {
-                Tri::Set(default)
-            };
-            *dirty = true;
-        }
-        if let Some(current) = current {
-            let mut new_value = current;
-            egui::ComboBox::from_id_salt(label)
-                .selected_text(option_label(options, current))
-                .show_ui(ui, |ui| {
-                    for (option, text) in options {
-                        if ui.selectable_label(current == *option, *text).clicked() {
-                            new_value = *option;
-                        }
-                    }
-                });
-            if new_value != current {
-                result = Tri::Set(new_value);
-                *dirty = true;
-            }
-        } else {
-            ui.label(RichText::new("(global)").weak());
-        }
-    });
-    result
+) {
+    let mut value = ext_int_or(extensions, get, names).unwrap_or(default);
+    if int_row(ui, label, &mut value) {
+        set(extensions, Some(value));
+        drop_ext_extra(extensions, names);
+        *dirty = true;
+    }
 }
 
 /// An optional text row without a "use global" checkbox: an empty box
@@ -982,46 +906,6 @@ fn drop_ext_extra(extensions: &mut CharacterExtensions, names: &[&str]) {
     }
 }
 
-/// Applies a tri-state result to a typed extension field, cleaning up
-/// alternate spellings either way.
-fn apply_tri_bool(
-    extensions: &mut CharacterExtensions,
-    set: impl FnOnce(&mut CharacterExtensions, Option<bool>),
-    tri: Tri<bool>,
-    names: &[&str],
-) {
-    match tri {
-        Tri::NoChange => {}
-        Tri::Cleared => {
-            set(extensions, None);
-            drop_ext_extra(extensions, names);
-        }
-        Tri::Set(value) => {
-            set(extensions, Some(value));
-            drop_ext_extra(extensions, names);
-        }
-    }
-}
-
-fn apply_tri_int(
-    extensions: &mut CharacterExtensions,
-    set: impl FnOnce(&mut CharacterExtensions, Option<i64>),
-    tri: Tri<i64>,
-    names: &[&str],
-) {
-    match tri {
-        Tri::NoChange => {}
-        Tri::Cleared => {
-            set(extensions, None);
-            drop_ext_extra(extensions, names);
-        }
-        Tri::Set(value) => {
-            set(extensions, Some(value));
-            drop_ext_extra(extensions, names);
-        }
-    }
-}
-
 // ---------------------------------------------------------------------
 // editors
 // ---------------------------------------------------------------------
@@ -1069,24 +953,23 @@ fn world_editor(ui: &mut egui::Ui, entry: &mut WorldEntry, dirty: &mut bool) {
         if flag_row(ui, "useProbability", &mut entry.useProbability) {
             *dirty = true;
         }
-        let tri = tri_row_int(ui, "scanDepth", entry.scanDepth, 4, dirty);
-        entry.scanDepth = match tri {
-            Tri::NoChange => entry.scanDepth,
-            Tri::Cleared => None,
-            Tri::Set(value) => Some(value),
-        };
-        let tri = tri_row_bool(ui, "caseSensitive", entry.caseSensitive, false, dirty);
-        entry.caseSensitive = match tri {
-            Tri::NoChange => entry.caseSensitive,
-            Tri::Cleared => None,
-            Tri::Set(value) => Some(value),
-        };
-        let tri = tri_row_bool(ui, "matchWholeWords", entry.matchWholeWords, false, dirty);
-        entry.matchWholeWords = match tri {
-            Tri::NoChange => entry.matchWholeWords,
-            Tri::Cleared => None,
-            Tri::Set(value) => Some(value),
-        };
+        // Optional fields show the stored value or the spec default
+        // (docs/book_world.md); editing writes it back explicitly.
+        let mut value = entry.scanDepth.unwrap_or(4);
+        if int_row(ui, "scanDepth", &mut value) {
+            entry.scanDepth = Some(value);
+            *dirty = true;
+        }
+        let mut value = entry.caseSensitive.unwrap_or(false);
+        if flag_row(ui, "caseSensitive", &mut value) {
+            entry.caseSensitive = Some(value);
+            *dirty = true;
+        }
+        let mut value = entry.matchWholeWords.unwrap_or(false);
+        if flag_row(ui, "matchWholeWords", &mut value) {
+            entry.matchWholeWords = Some(value);
+            *dirty = true;
+        }
     });
     section(ui, "placement", |ui| {
         if int_row(ui, "order", &mut entry.order) {
@@ -1098,12 +981,11 @@ fn world_editor(ui: &mut egui::Ui, entry: &mut WorldEntry, dirty: &mut bool) {
         if int_row(ui, "depth", &mut entry.depth) {
             *dirty = true;
         }
-        let tri = tri_row_choice(ui, "role", entry.role, &ROLES, 0, dirty);
-        entry.role = match tri {
-            Tri::NoChange => entry.role,
-            Tri::Cleared => None,
-            Tri::Set(value) => Some(value),
-        };
+        let mut value = entry.role.unwrap_or(0);
+        if choice_row(ui, "role", &mut value, &ROLES) {
+            entry.role = Some(value);
+            *dirty = true;
+        }
     });
     section(ui, "recursion", |ui| {
         if flag_row(ui, "excludeRecursion", &mut entry.excludeRecursion) {
@@ -1126,12 +1008,11 @@ fn world_editor(ui: &mut egui::Ui, entry: &mut WorldEntry, dirty: &mut bool) {
         if int_row(ui, "groupWeight", &mut entry.groupWeight) {
             *dirty = true;
         }
-        let tri = tri_row_bool(ui, "useGroupScoring", entry.useGroupScoring, false, dirty);
-        entry.useGroupScoring = match tri {
-            Tri::NoChange => entry.useGroupScoring,
-            Tri::Cleared => None,
-            Tri::Set(value) => Some(value),
-        };
+        let mut value = entry.useGroupScoring.unwrap_or(false);
+        if flag_row(ui, "useGroupScoring", &mut value) {
+            entry.useGroupScoring = Some(value);
+            *dirty = true;
+        }
         if int_row(ui, "sticky", &mut entry.sticky) {
             *dirty = true;
         }
@@ -1200,144 +1081,140 @@ fn character_editor(ui: &mut egui::Ui, entry: &mut CharacterEntry, dirty: &mut b
         if flag_row(ui, "enabled", &mut entry.enabled) {
             *dirty = true;
         }
-        let tri = tri_row_bool(ui, "use_regex", entry.use_regex, true, dirty);
-        entry.use_regex = match tri {
-            Tri::NoChange => entry.use_regex,
-            Tri::Cleared => None,
-            Tri::Set(value) => Some(value),
-        };
-        let tri = tri_row_bool(ui, "case_sensitive", entry.case_sensitive, false, dirty);
-        entry.case_sensitive = match tri {
-            Tri::NoChange => entry.case_sensitive,
-            Tri::Cleared => None,
-            Tri::Set(value) => Some(value),
-        };
-        let tri = tri_row_int(ui, "priority", entry.priority, 10, dirty);
-        entry.priority = match tri {
-            Tri::NoChange => entry.priority,
-            Tri::Cleared => None,
-            Tri::Set(value) => Some(value),
-        };
+        let mut value = entry.use_regex.unwrap_or(true);
+        if flag_row(ui, "use_regex", &mut value) {
+            entry.use_regex = Some(value);
+            *dirty = true;
+        }
+        let mut value = entry.case_sensitive.unwrap_or(false);
+        if flag_row(ui, "case_sensitive", &mut value) {
+            entry.case_sensitive = Some(value);
+            *dirty = true;
+        }
+        let mut value = entry.priority.unwrap_or(10);
+        if int_row(ui, "priority", &mut value) {
+            entry.priority = Some(value);
+            *dirty = true;
+        }
         // SillyTavern also stores these at entry root on export; the
         // extension values are the editable ones.
         let current = ext_int_or(extensions, |e| e.selectiveLogic, &["selectiveLogic"]);
-        let tri = tri_row_choice(ui, "selectiveLogic", current, &SELECTIVE_LOGIC, 0, dirty);
-        apply_tri_int(
-            extensions,
-            |e, value| e.selectiveLogic = value,
-            tri,
-            &["selectiveLogic"],
-        );
+        let mut value = current.unwrap_or(0);
+        if choice_row(ui, "selectiveLogic", &mut value, &SELECTIVE_LOGIC) {
+            extensions.selectiveLogic = Some(value);
+            drop_ext_extra(extensions, &["selectiveLogic"]);
+            *dirty = true;
+        }
         let current = ext_int_or(extensions, |e| e.probability, &["probability"]);
-        let tri = tri_row_int(ui, "probability", current, 100, dirty);
-        apply_tri_int(
-            extensions,
-            |e, value| e.probability = value,
-            tri,
-            &["probability"],
-        );
+        let mut value = current.unwrap_or(100);
+        if int_row(ui, "probability", &mut value) {
+            extensions.probability = Some(value);
+            drop_ext_extra(extensions, &["probability"]);
+            *dirty = true;
+        }
         let current = ext_bool_or(extensions, |e| e.useProbability, &["useProbability"]);
-        let tri = tri_row_bool(ui, "useProbability", current, true, dirty);
-        apply_tri_bool(
-            extensions,
-            |e, value| e.useProbability = value,
-            tri,
-            &["useProbability"],
-        );
+        let mut value = current.unwrap_or(true);
+        if flag_row(ui, "useProbability", &mut value) {
+            extensions.useProbability = Some(value);
+            drop_ext_extra(extensions, &["useProbability"]);
+            *dirty = true;
+        }
     });
     section(ui, "placement", |ui| {
         if int_row(ui, "insertion_order", &mut entry.insertion_order) {
             *dirty = true;
         }
         // Root position: the V2/V3 spec string form, edited via the
-        // standard two choices; exotic raw values (ints, empty
-        // strings) are shown as-is and clearable.
+        // standard two choices; the specification default is shown
+        // when absent. Exotic raw values (ints, empty strings) are
+        // shown as-is and not editable here (extensions.position is).
         ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
             row_label(ui, "position");
-            let mut use_global = entry.position.is_none();
-            if ui.checkbox(&mut use_global, "use global").changed() {
-                entry.position = if use_global {
-                    None
-                } else {
-                    Some(BookPosition::Str("before_char".to_string()))
+            let is_custom = match entry.position.as_ref() {
+                Some(BookPosition::Str(text)) => {
+                    text != "before_char" && text != "after_char"
+                }
+                Some(BookPosition::Int(_)) => true,
+                None => false,
+            };
+            if is_custom {
+                let raw = match entry.position.as_ref() {
+                    Some(BookPosition::Int(value)) => format!("{value}"),
+                    Some(BookPosition::Str(text)) => format!("\"{text}\""),
+                    None => String::new(),
                 };
-                *dirty = true;
-            }
-            match entry.position.as_mut() {
-                Some(BookPosition::Str(text))
-                    if text == "before_char" || text == "after_char" =>
-                {
-                    let mut chosen = text.clone();
-                    egui::ComboBox::from_id_salt("root position")
-                        .selected_text(text.as_str())
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(text != "before_char", "before_char").clicked() {
-                                chosen = "before_char".to_string();
-                            }
-                            if ui.selectable_label(text != "after_char", "after_char").clicked() {
-                                chosen = "after_char".to_string();
-                            }
-                        });
-                    if chosen != *text {
-                        *text = chosen;
-                        *dirty = true;
-                    }
-                }
-                Some(other) => {
-                    let raw = match other {
-                        BookPosition::Int(value) => format!("{value}"),
-                        BookPosition::Str(text) => format!("\"{text}\""),
-                    };
-                    ui.label(RichText::new(format!("kept as-is: {raw}")).weak());
-                }
-                None => {
-                    ui.label(RichText::new("(global)").weak());
+                ui.label(RichText::new(format!("kept as-is: {raw}")).weak());
+            } else {
+                let current = match entry.position.as_ref() {
+                    Some(BookPosition::Str(text)) => text.clone(),
+                    _ => "before_char".to_string(),
+                };
+                let mut chosen = current.clone();
+                egui::ComboBox::from_id_salt("root position")
+                    .selected_text(current.as_str())
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(current != "before_char", "before_char").clicked() {
+                            chosen = "before_char".to_string();
+                        }
+                        if ui.selectable_label(current != "after_char", "after_char").clicked() {
+                            chosen = "after_char".to_string();
+                        }
+                    });
+                if chosen != current {
+                    entry.position = Some(BookPosition::Str(chosen));
+                    *dirty = true;
                 }
             }
         });
-        let current = ext_int_or(extensions, |e| e.position, &["position"]);
-        let tri = tri_row_int(ui, "extensions.position", current, 0, dirty);
-        apply_tri_int(extensions, |e, value| e.position = value, tri, &["position"]);
-        let current = ext_int_or(extensions, |e| e.depth, &["depth"]);
-        let tri = tri_row_int(ui, "extensions.depth", current, 4, dirty);
-        apply_tri_int(extensions, |e, value| e.depth = value, tri, &["depth"]);
-        let current = ext_int_or(extensions, |e| e.role, &["role"]);
-        let tri = tri_row_choice(ui, "extensions.role", current, &ROLES, 0, dirty);
-        apply_tri_int(extensions, |e, value| e.role = value, tri, &["role"]);
+        let mut value = ext_int_or(extensions, |e| e.position, &["position"]).unwrap_or(0);
+        if int_row(ui, "extensions.position", &mut value) {
+            extensions.position = Some(value);
+            drop_ext_extra(extensions, &["position"]);
+            *dirty = true;
+        }
+        let mut value = ext_int_or(extensions, |e| e.depth, &["depth"]).unwrap_or(4);
+        if int_row(ui, "extensions.depth", &mut value) {
+            extensions.depth = Some(value);
+            drop_ext_extra(extensions, &["depth"]);
+            *dirty = true;
+        }
+        let mut value = ext_int_or(extensions, |e| e.role, &["role"]).unwrap_or(0);
+        if choice_row(ui, "extensions.role", &mut value, &ROLES) {
+            extensions.role = Some(value);
+            drop_ext_extra(extensions, &["role"]);
+            *dirty = true;
+        }
     });
     section(ui, "recursion", |ui| {
-        let current =
-            ext_bool_or(extensions, |e| e.exclude_recursion, &["exclude_recursion", "excludeRecursion"]);
-        let tri = tri_row_bool(ui, "exclude_recursion", current, false, dirty);
-        apply_tri_bool(
+        ext_flag_row(
+            ui,
+            "exclude_recursion",
             extensions,
+            |e| e.exclude_recursion,
             |e, value| e.exclude_recursion = value,
-            tri,
             &["exclude_recursion", "excludeRecursion"],
+            false,
+            dirty,
         );
-        let current = ext_bool_or(
+        ext_flag_row(
+            ui,
+            "prevent_recursion",
             extensions,
             |e| e.prevent_recursion,
-            &["prevent_recursion", "preventRecursion"],
-        );
-        let tri = tri_row_bool(ui, "prevent_recursion", current, false, dirty);
-        apply_tri_bool(
-            extensions,
             |e, value| e.prevent_recursion = value,
-            tri,
             &["prevent_recursion", "preventRecursion"],
+            false,
+            dirty,
         );
-        let current = ext_bool_or(
+        ext_flag_row(
+            ui,
+            "delay_until_recursion",
             extensions,
             |e| e.delay_until_recursion,
-            &["delay_until_recursion", "delayUntilRecursion"],
-        );
-        let tri = tri_row_bool(ui, "delay_until_recursion", current, false, dirty);
-        apply_tri_bool(
-            extensions,
             |e, value| e.delay_until_recursion = value,
-            tri,
             &["delay_until_recursion", "delayUntilRecursion"],
+            false,
+            dirty,
         );
     });
     section(ui, "metadata", |ui| {
@@ -1351,91 +1228,115 @@ fn character_editor(ui: &mut egui::Ui, entry: &mut CharacterEntry, dirty: &mut b
             drop_ext_extra(extensions, &["group"]);
             *dirty = true;
         }
-        let current = ext_bool_or(
+        ext_flag_row(
+            ui,
+            "group_override",
             extensions,
             |e| e.group_override,
-            &["group_override", "groupOverride"],
-        );
-        let tri = tri_row_bool(ui, "group_override", current, false, dirty);
-        apply_tri_bool(
-            extensions,
             |e, value| e.group_override = value,
-            tri,
             &["group_override", "groupOverride"],
+            false,
+            dirty,
         );
-        let current = ext_int_or(
+        ext_int_row(
+            ui,
+            "group_weight",
             extensions,
             |e| e.group_weight,
-            &["group_weight", "groupWeight"],
-        );
-        let tri = tri_row_int(ui, "group_weight", current, 100, dirty);
-        apply_tri_int(
-            extensions,
             |e, value| e.group_weight = value,
-            tri,
             &["group_weight", "groupWeight"],
+            100,
+            dirty,
         );
-        let current = ext_bool_or(
+        ext_flag_row(
+            ui,
+            "use_group_scoring",
             extensions,
             |e| e.use_group_scoring,
-            &["use_group_scoring", "useGroupScoring"],
-        );
-        let tri = tri_row_bool(ui, "use_group_scoring", current, false, dirty);
-        apply_tri_bool(
-            extensions,
             |e, value| e.use_group_scoring = value,
-            tri,
             &["use_group_scoring", "useGroupScoring"],
+            false,
+            dirty,
         );
-        let current = ext_int_or(extensions, |e| e.scan_depth, &["scan_depth", "scanDepth"]);
-        let tri = tri_row_int(ui, "scan_depth", current, 4, dirty);
-        apply_tri_int(
+        ext_int_row(
+            ui,
+            "scan_depth",
             extensions,
+            |e| e.scan_depth,
             |e, value| e.scan_depth = value,
-            tri,
             &["scan_depth", "scanDepth"],
+            4,
+            dirty,
         );
-        let current = ext_bool_or(
+        ext_flag_row(
+            ui,
+            "match_whole_words",
             extensions,
             |e| e.match_whole_words,
-            &["match_whole_words", "matchWholeWords"],
-        );
-        let tri = tri_row_bool(ui, "match_whole_words", current, false, dirty);
-        apply_tri_bool(
-            extensions,
             |e, value| e.match_whole_words = value,
-            tri,
             &["match_whole_words", "matchWholeWords"],
+            false,
+            dirty,
         );
-        let current =
-            ext_bool_or(extensions, |e| e.case_sensitive, &["case_sensitive", "caseSensitive"]);
-        let tri = tri_row_bool(ui, "extensions.case_sensitive", current, false, dirty);
-        apply_tri_bool(
+        ext_flag_row(
+            ui,
+            "extensions.case_sensitive",
             extensions,
+            |e| e.case_sensitive,
             |e, value| e.case_sensitive = value,
-            tri,
             &["case_sensitive", "caseSensitive"],
+            false,
+            dirty,
         );
-        let current = ext_bool_or(extensions, |e| e.vectorized, &["vectorized"]);
-        let tri = tri_row_bool(ui, "vectorized", current, false, dirty);
-        apply_tri_bool(extensions, |e, value| e.vectorized = value, tri, &["vectorized"]);
-        let current = ext_int_or(extensions, |e| e.sticky, &["sticky"]);
-        let tri = tri_row_int(ui, "sticky", current, 0, dirty);
-        apply_tri_int(extensions, |e, value| e.sticky = value, tri, &["sticky"]);
-        let current = ext_int_or(extensions, |e| e.cooldown, &["cooldown"]);
-        let tri = tri_row_int(ui, "cooldown", current, 0, dirty);
-        apply_tri_int(extensions, |e, value| e.cooldown = value, tri, &["cooldown"]);
-        let current = ext_int_or(extensions, |e| e.delay, &["delay"]);
-        let tri = tri_row_int(ui, "delay", current, 0, dirty);
-        apply_tri_int(extensions, |e, value| e.delay = value, tri, &["delay"]);
-        let current =
-            ext_int_or(extensions, |e| e.display_index, &["display_index", "displayIndex"]);
-        let tri = tri_row_int(ui, "display_index", current, 0, dirty);
-        apply_tri_int(
+        ext_flag_row(
+            ui,
+            "vectorized",
             extensions,
+            |e| e.vectorized,
+            |e, value| e.vectorized = value,
+            &["vectorized"],
+            false,
+            dirty,
+        );
+        ext_int_row(
+            ui,
+            "sticky",
+            extensions,
+            |e| e.sticky,
+            |e, value| e.sticky = value,
+            &["sticky"],
+            0,
+            dirty,
+        );
+        ext_int_row(
+            ui,
+            "cooldown",
+            extensions,
+            |e| e.cooldown,
+            |e, value| e.cooldown = value,
+            &["cooldown"],
+            0,
+            dirty,
+        );
+        ext_int_row(
+            ui,
+            "delay",
+            extensions,
+            |e| e.delay,
+            |e, value| e.delay = value,
+            &["delay"],
+            0,
+            dirty,
+        );
+        ext_int_row(
+            ui,
+            "display_index",
+            extensions,
+            |e| e.display_index,
             |e, value| e.display_index = value,
-            tri,
             &["display_index", "displayIndex"],
+            0,
+            dirty,
         );
         let current =
             ext_str_or(extensions, |e| e.automation_id.as_ref(), &["automation_id", "automationId"]);
