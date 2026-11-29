@@ -58,6 +58,10 @@ Rust with egui/eframe. Deliberate choices:
 - optional fields show the value stored in the data, or the default
   from the format specification (docs/book_world.md,
   docs/book_character.md) when the field is absent
+- character_book root `position` is a two-value dropdown ('before
+  char' / 'after char'); only 0, 1, 'before_char' and 'after_char'
+  are recognised, anything else is treated as the default, and
+  saving writes the specification string form
 
 ## file menu
 

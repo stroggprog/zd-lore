@@ -788,21 +788,29 @@ const ROLES: [(i64, &str); 3] =
 
 /// character_book root `position`: 0 = before char, 1 = after char
 /// (docs/book_character.md; SillyTavern and AICC also accept the
-/// integer form).
+/// integer form). Only 0, 1, "before_char" and "after_char" are
+/// recognised; anything else is treated as the default (0).
 const CHAR_POSITIONS: [(i64, &str); 2] = [(0, "before char"), (1, "after char")];
 
 /// The dropdown value for a stored character_book root `position`:
-/// 0 = before char, 1 = after char. Absent values and the quirky
-/// exports (empty strings) show the specification default; anything
-/// unrecognised returns `None` (displayed kept-as-is).
-fn char_position_value(stored: Option<&BookPosition>) -> Option<i64> {
+/// 0 = before char, 1 = after char. Absent values and anything
+/// unrecognised show the default (0).
+fn char_position_value(stored: Option<&BookPosition>) -> i64 {
     match stored {
-        None => Some(0),
-        Some(BookPosition::Int(value)) if *value == 0 || *value == 1 => Some(*value),
-        Some(BookPosition::Str(text)) if text == "before_char" || text.is_empty() => Some(0),
-        Some(BookPosition::Str(text)) if text == "after_char" => Some(1),
-        _ => None,
+        Some(BookPosition::Int(1)) => 1,
+        Some(BookPosition::Str(text)) if text == "after_char" => 1,
+        _ => 0,
     }
+}
+
+/// The value written when the dropdown changes: the specification
+/// string form (docs/PLAN.md).
+fn char_position_write(value: i64) -> BookPosition {
+    BookPosition::Str(if value == 1 {
+        "after_char".to_string()
+    } else {
+        "before_char".to_string()
+    })
 }
 
 /// An optional extension field row: shows the value stored in the
@@ -1145,24 +1153,14 @@ fn character_editor(ui: &mut egui::Ui, entry: &mut CharacterEntry, dirty: &mut b
         }
         // Root position: a two-value dropdown. Both SillyTavern and
         // AICC accept the integer form (0 = before char, 1 = after
-        // char); the spec strings mean the same and are normalised to
-        // the integer form on edit. Anything else is kept as-is.
+        // char); only 0, 1 and the spec strings are recognised, so
+        // anything else is treated as the default and is editable as
+        // such. Saving writes the specification string form.
         ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-            match char_position_value(entry.position.as_ref()) {
-                Some(mut value) => {
-                    if choice_row(ui, "position", &mut value, &CHAR_POSITIONS) {
-                        entry.position = Some(BookPosition::Int(value));
-                        *dirty = true;
-                    }
-                }
-                None => {
-                    let raw = match entry.position.as_ref() {
-                        Some(BookPosition::Int(value)) => format!("{value}"),
-                        Some(BookPosition::Str(text)) => format!("\"{text}\""),
-                        None => String::new(),
-                    };
-                    ui.label(RichText::new(format!("kept as-is: {raw}")).weak());
-                }
+            let mut value = char_position_value(entry.position.as_ref());
+            if choice_row(ui, "position", &mut value, &CHAR_POSITIONS) {
+                entry.position = Some(char_position_write(value));
+                *dirty = true;
             }
         });
         let mut value = ext_int_or(extensions, |e| e.position, &["position"]).unwrap_or(0);
@@ -1569,25 +1567,19 @@ mod tests {
     fn root_position_dropdown_mapping() {
         use crate::book::BookPosition;
         // The integer form both ST and AICC accept.
-        assert_eq!(char_position_value(Some(&BookPosition::Int(0))), Some(0));
-        assert_eq!(char_position_value(Some(&BookPosition::Int(1))), Some(1));
+        assert_eq!(char_position_value(Some(&BookPosition::Int(0))), 0);
+        assert_eq!(char_position_value(Some(&BookPosition::Int(1))), 1);
         // The spec string form means the same.
-        assert_eq!(
-            char_position_value(Some(&BookPosition::Str("before_char".into()))),
-            Some(0)
-        );
-        assert_eq!(
-            char_position_value(Some(&BookPosition::Str("after_char".into()))),
-            Some(1)
-        );
-        // Absent and the empty-string export quirk show the default.
-        assert_eq!(char_position_value(None), Some(0));
-        assert_eq!(char_position_value(Some(&BookPosition::Str(String::new()))), Some(0));
-        // Anything else is kept as-is.
-        assert_eq!(char_position_value(Some(&BookPosition::Int(7))), None);
-        assert_eq!(
-            char_position_value(Some(&BookPosition::Str("odd".into()))),
-            None
-        );
+        assert_eq!(char_position_value(Some(&BookPosition::Str("before_char".into()))), 0);
+        assert_eq!(char_position_value(Some(&BookPosition::Str("after_char".into()))), 1);
+        // Absent and anything unrecognised show the default (0) and
+        // stay editable.
+        assert_eq!(char_position_value(None), 0);
+        assert_eq!(char_position_value(Some(&BookPosition::Str(String::new()))), 0);
+        assert_eq!(char_position_value(Some(&BookPosition::Int(7))), 0);
+        assert_eq!(char_position_value(Some(&BookPosition::Str("odd".into()))), 0);
+        // Saving writes the specification string form.
+        assert_eq!(char_position_write(0), BookPosition::Str("before_char".into()));
+        assert_eq!(char_position_write(1), BookPosition::Str("after_char".into()));
     }
 }
