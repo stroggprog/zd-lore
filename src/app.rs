@@ -786,6 +786,25 @@ const WORLD_POSITIONS: [(i64, &str); 8] = [
 const ROLES: [(i64, &str); 3] =
     [(0, "0 (System)"), (1, "1 (User)"), (2, "2 (Assistant)")];
 
+/// character_book root `position`: 0 = before char, 1 = after char
+/// (docs/book_character.md; SillyTavern and AICC also accept the
+/// integer form).
+const CHAR_POSITIONS: [(i64, &str); 2] = [(0, "before char"), (1, "after char")];
+
+/// The dropdown value for a stored character_book root `position`:
+/// 0 = before char, 1 = after char. Absent values and the quirky
+/// exports (empty strings) show the specification default; anything
+/// unrecognised returns `None` (displayed kept-as-is).
+fn char_position_value(stored: Option<&BookPosition>) -> Option<i64> {
+    match stored {
+        None => Some(0),
+        Some(BookPosition::Int(value)) if *value == 0 || *value == 1 => Some(*value),
+        Some(BookPosition::Str(text)) if text == "before_char" || text.is_empty() => Some(0),
+        Some(BookPosition::Str(text)) if text == "after_char" => Some(1),
+        _ => None,
+    }
+}
+
 /// An optional extension field row: shows the value stored in the
 /// data, or the specification default when absent (docs/PLAN.md).
 /// Editing writes the value back explicitly and cleans up alternate
@@ -1124,45 +1143,25 @@ fn character_editor(ui: &mut egui::Ui, entry: &mut CharacterEntry, dirty: &mut b
         if int_row(ui, "insertion_order", &mut entry.insertion_order) {
             *dirty = true;
         }
-        // Root position: the V2/V3 spec string form, edited via the
-        // standard two choices; the specification default is shown
-        // when absent. Exotic raw values (ints, empty strings) are
-        // shown as-is and not editable here (extensions.position is).
+        // Root position: a two-value dropdown. Both SillyTavern and
+        // AICC accept the integer form (0 = before char, 1 = after
+        // char); the spec strings mean the same and are normalised to
+        // the integer form on edit. Anything else is kept as-is.
         ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
-            row_label(ui, "position");
-            let is_custom = match entry.position.as_ref() {
-                Some(BookPosition::Str(text)) => {
-                    text != "before_char" && text != "after_char"
+            match char_position_value(entry.position.as_ref()) {
+                Some(mut value) => {
+                    if choice_row(ui, "position", &mut value, &CHAR_POSITIONS) {
+                        entry.position = Some(BookPosition::Int(value));
+                        *dirty = true;
+                    }
                 }
-                Some(BookPosition::Int(_)) => true,
-                None => false,
-            };
-            if is_custom {
-                let raw = match entry.position.as_ref() {
-                    Some(BookPosition::Int(value)) => format!("{value}"),
-                    Some(BookPosition::Str(text)) => format!("\"{text}\""),
-                    None => String::new(),
-                };
-                ui.label(RichText::new(format!("kept as-is: {raw}")).weak());
-            } else {
-                let current = match entry.position.as_ref() {
-                    Some(BookPosition::Str(text)) => text.clone(),
-                    _ => "before_char".to_string(),
-                };
-                let mut chosen = current.clone();
-                egui::ComboBox::from_id_salt("root position")
-                    .selected_text(current.as_str())
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(current != "before_char", "before_char").clicked() {
-                            chosen = "before_char".to_string();
-                        }
-                        if ui.selectable_label(current != "after_char", "after_char").clicked() {
-                            chosen = "after_char".to_string();
-                        }
-                    });
-                if chosen != current {
-                    entry.position = Some(BookPosition::Str(chosen));
-                    *dirty = true;
+                None => {
+                    let raw = match entry.position.as_ref() {
+                        Some(BookPosition::Int(value)) => format!("{value}"),
+                        Some(BookPosition::Str(text)) => format!("\"{text}\""),
+                        None => String::new(),
+                    };
+                    ui.label(RichText::new(format!("kept as-is: {raw}")).weak());
                 }
             }
         });
@@ -1564,5 +1563,31 @@ mod tests {
         let reloaded = Book::from_path(&path).expect("reload");
         assert_eq!(reloaded.entry_count(), 3);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn root_position_dropdown_mapping() {
+        use crate::book::BookPosition;
+        // The integer form both ST and AICC accept.
+        assert_eq!(char_position_value(Some(&BookPosition::Int(0))), Some(0));
+        assert_eq!(char_position_value(Some(&BookPosition::Int(1))), Some(1));
+        // The spec string form means the same.
+        assert_eq!(
+            char_position_value(Some(&BookPosition::Str("before_char".into()))),
+            Some(0)
+        );
+        assert_eq!(
+            char_position_value(Some(&BookPosition::Str("after_char".into()))),
+            Some(1)
+        );
+        // Absent and the empty-string export quirk show the default.
+        assert_eq!(char_position_value(None), Some(0));
+        assert_eq!(char_position_value(Some(&BookPosition::Str(String::new()))), Some(0));
+        // Anything else is kept as-is.
+        assert_eq!(char_position_value(Some(&BookPosition::Int(7))), None);
+        assert_eq!(
+            char_position_value(Some(&BookPosition::Str("odd".into()))),
+            None
+        );
     }
 }
