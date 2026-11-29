@@ -30,7 +30,10 @@ Rust with egui/eframe. Deliberate choices:
 
 ## visual layout
 
-- There will be a menu bar with 'File' and 'Help' options
+- There will be a menu bar with 'File', 'Theme' and 'Help' options
+  - the 'Theme' menu offers System / Light / Dark; System follows the
+    OS theme, the window chrome follows the selection, and the choice
+    is persisted across runs
 - beneath the menu bar will be a gutter with a label which will display:
   - 'World' or 'Character' depending on the type of book loaded
   - either an asterisk '*' (when the book is changed) or a blank space

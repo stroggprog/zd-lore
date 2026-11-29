@@ -27,8 +27,10 @@ Disclaimer: this program was vibe coded.
 - The right pane shows the selected entry's fields, grouped
   (core / trigger / placement / recursion / metadata), with values
   rendered per the format docs (positions, roles, selective logic).
-- Light or dark visuals follow the OS theme; panel sizes and window
-  state persist across runs (eframe).
+- Light or dark visuals follow the selected theme (System / Light /
+  Dark in the menu bar), the window chrome follows, and the choice
+  persists across runs; panel sizes and window state persist too
+  (eframe).
 
 ### Editing
 - All fields except the id are editable: single-line text,

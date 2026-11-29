@@ -1,10 +1,8 @@
-//! The zd-lore application: stage 4 of docs/IMPLEMENTATION.md
-//! (editing). The right pane edits the selected entry (all fields
-//! except the id; nullable fields get a "use global" state), the
-//! asterisk tracks unsaved changes, Save/Save As write the book back
-//! in its own format, and quitting, opening or creating over unsaved
-//! changes prompts first. Viewing arrived in stage 3; new-book
-//! creation follows in stage 5.
+//! The zd-lore application. The right pane edits the selected entry
+//! (all fields except the id), the asterisk tracks unsaved changes,
+//! Save/Save As write the book back in its own format, and quitting,
+//! opening or creating over unsaved changes prompts first. Built stage
+//! by stage per docs/IMPLEMENTATION.md.
 
 use crate::book::{
     Book, BookPosition, BookType, CharacterBook, CharacterEntry, CharacterExtensions, WorldBook,
@@ -15,6 +13,39 @@ use eframe::egui::{self, CentralPanel, Modal, RichText, ScrollArea, TextEdit, Vi
 use std::path::{Path, PathBuf};
 
 use crate::version::Version;
+
+/// The application theme: follows the OS, or forces light/dark
+/// (docs/PLAN.md, theme menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Theme {
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+
+    fn label(self) -> &'static str {
+        match self {
+            Theme::System => "System",
+            Theme::Light => "Light",
+            Theme::Dark => "Dark",
+        }
+    }
+
+    fn from_label(label: &str) -> Option<Theme> {
+        Theme::ALL.into_iter().find(|theme| theme.label() == label)
+    }
+}
+
+/// Whether the OS is in dark mode, detected via `dark-light`
+/// (docs/IMPLEMENTATION.md, stage 8). Undetectable: assume dark.
+fn detect_system_dark() -> bool {
+    dark_light::detect()
+        .map(|mode| mode == dark_light::Mode::Dark)
+        .unwrap_or(true)
+}
 
 /// Viewer and editor for SillyTavern and AICC lorebooks.
 #[derive(Parser, Debug)]
@@ -77,8 +108,11 @@ struct LoreApp {
     updater: Option<std::sync::mpsc::Receiver<(String, bool)>>,
     /// The last update-check outcome, shown in the About dialog.
     update_result: Option<(String, bool)>,
-    /// Whether the OS is in dark mode, detected at startup via
-    /// `dark-light` (docs/IMPLEMENTATION.md, stage 8).
+    /// The selected theme (docs/PLAN.md, theme menu).
+    theme: Theme,
+    /// Whether the OS is in dark mode, detected via `dark-light`
+    /// (docs/IMPLEMENTATION.md, stage 8) and refreshed on window
+    /// focus while following the system.
     system_dark: bool,
     /// The dark/light state currently applied to egui's visuals.
     applied_dark: Option<bool>,
@@ -87,7 +121,7 @@ struct LoreApp {
 }
 
 impl LoreApp {
-    fn new(args: Cli) -> Self {
+    fn new(args: Cli, theme: Theme, system_dark: bool) -> Self {
         let mut app = LoreApp {
             book: None,
             book_path: None,
@@ -100,10 +134,8 @@ impl LoreApp {
             shown_entry: None,
             updater: None,
             update_result: None,
-            system_dark: dark_light::detect()
-                .map(|mode| mode == dark_light::Mode::Dark)
-                // Unspecified or undetectable: assume dark.
-                .unwrap_or(true),
+            theme,
+            system_dark,
             applied_dark: None,
             status: "ready".to_string(),
         };
@@ -404,17 +436,33 @@ impl LoreApp {
         strip_type_suffix(&name)
     }
 
-    /// Apply the light/dark visuals matching the OS theme
-    /// (docs/IMPLEMENTATION.md, stage 8); applied once, when needed.
+    /// Apply the light/dark visuals matching the selected theme and
+    /// make the window chrome follow it (docs/PLAN.md, theme menu);
+    /// applied when the effective state changes.
     fn apply_theme(&mut self, ctx: &egui::Context) {
-        if self.applied_dark != Some(self.system_dark) {
-            let visuals = if self.system_dark {
+        let dark = self.effective_dark();
+        if self.applied_dark != Some(dark) {
+            ctx.set_visuals(if dark {
                 egui::Visuals::dark()
             } else {
                 egui::Visuals::light()
+            });
+            let chrome = match self.theme {
+                Theme::System => egui::SystemTheme::SystemDefault,
+                Theme::Light => egui::SystemTheme::Light,
+                Theme::Dark => egui::SystemTheme::Dark,
             };
-            ctx.set_visuals(visuals);
-            self.applied_dark = Some(self.system_dark);
+            ctx.send_viewport_cmd(ViewportCommand::SetTheme(chrome));
+            self.applied_dark = Some(dark);
+        }
+    }
+
+    /// The effective dark state for the selected theme.
+    fn effective_dark(&self) -> bool {
+        match self.theme {
+            Theme::Light => false,
+            Theme::Dark => true,
+            Theme::System => self.system_dark,
         }
     }
 
@@ -808,6 +856,16 @@ impl LoreApp {
                         self.pending = Some(PendingAction::Quit);
                     } else {
                         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    }
+                }
+            });
+            ui.menu_button("Theme", |ui| {
+                for theme in Theme::ALL {
+                    let selected = self.theme == theme;
+                    if ui.selectable_label(selected, theme.label()).clicked() {
+                        self.theme = theme;
+                        self.applied_dark = None; // re-apply
+                        ui.close();
                     }
                 }
             });
@@ -1752,11 +1810,23 @@ fn opt<T: std::fmt::Display>(value: Option<T>) -> String {
 }
 
 impl eframe::App for LoreApp {
+    /// Persist the selected theme (docs/PLAN.md, theme menu).
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "theme", &self.theme.label().to_string());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Poll a running update check (docs/PLAN.md, versioning).
         self.poll_update();
-        // Light/dark visuals follow the OS theme (docs/IMPLEMENTATION.md,
-        // stage 8).
+        // Refresh the OS theme when the window regains focus while
+        // following the system (docs/PLAN.md, theme menu).
+        if self.theme == Theme::System
+            && ui.input(|input| input.viewport().focused).unwrap_or(false)
+        {
+            self.system_dark = detect_system_dark();
+        }
+        // Light/dark visuals and window chrome follow the selected
+        // theme.
         self.apply_theme(ui.ctx());
 
         // Intercept the OS close button (the X) while the book has
@@ -1830,7 +1900,15 @@ pub fn run() -> eframe::Result {
     eframe::run_native(
         "zd-lore",
         options,
-        Box::new(move |_cc| Ok(Box::new(LoreApp::new(args)))),
+        Box::new(move |cc| {
+            // The persisted theme (docs/PLAN.md, theme menu).
+            let theme = cc
+                .storage
+                .and_then(|storage| eframe::get_value::<String>(storage, "theme"))
+                .and_then(|label| Theme::from_label(&label))
+                .unwrap_or(Theme::System);
+            Ok(Box::new(LoreApp::new(args, theme, detect_system_dark())))
+        }),
     )
 }
 
@@ -1852,6 +1930,7 @@ mod tests {
             shown_entry: None,
             updater: None,
             update_result: None,
+            theme: Theme::System,
             system_dark: true,
             applied_dark: None,
             status: String::new(),
@@ -2020,6 +2099,7 @@ mod tests {
             shown_entry: None,
             updater: None,
             update_result: None,
+            theme: Theme::System,
             system_dark: true,
             applied_dark: None,
             status: String::new(),
@@ -2173,6 +2253,25 @@ mod tests {
         let (type_field, _name, path) = app.gutter_parts();
         assert_eq!(type_field, "World ");
         assert_eq!(path, shorten_path(long, 80));
+    }
+
+    #[test]
+    fn theme_labels_round_trip_and_effective_dark() {
+        for theme in Theme::ALL {
+            assert_eq!(Theme::from_label(theme.label()), Some(theme));
+        }
+        assert_eq!(Theme::from_label("bogus"), None);
+        // Effective dark per theme, given the OS reports dark.
+        let mut app = app_with(Book::World(sample_world()));
+        app.system_dark = true;
+        app.theme = Theme::Light;
+        assert!(!app.effective_dark());
+        app.theme = Theme::Dark;
+        assert!(app.effective_dark());
+        app.theme = Theme::System;
+        assert!(app.effective_dark());
+        app.system_dark = false;
+        assert!(!app.effective_dark());
     }
 
     #[test]
