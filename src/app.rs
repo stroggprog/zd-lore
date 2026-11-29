@@ -69,6 +69,9 @@ struct LoreApp {
     /// Whether the new-book choice dialog (world or character) is
     /// open.
     new_dialog_open: bool,
+    /// The entry index the right pane last displayed; when it
+    /// changes, the detail scroll area resets to the top.
+    shown_entry: Option<usize>,
     /// The current status bar message.
     status: String,
 }
@@ -84,6 +87,7 @@ impl LoreApp {
             about_open: false,
             pending: None,
             new_dialog_open: false,
+            shown_entry: None,
             status: "ready".to_string(),
         };
         if let Some(path) = args.file {
@@ -196,6 +200,7 @@ impl LoreApp {
         self.book = Some(book);
         self.book_path = None;
         self.selected = Some(0);
+        self.shown_entry = None;
         self.dirty = true;
         self.new_dialog_open = false;
         let type_word = match book_type {
@@ -686,14 +691,23 @@ impl LoreApp {
     /// recursion / metadata).
     fn detail_pane(&mut self, ui: &mut egui::Ui) {
         let Some(selected) = self.selected else {
+            self.shown_entry = None;
             ui.label(RichText::new("select an entry on the left to edit its fields").weak());
             return;
         };
+        // When a different entry is displayed, start scrolled to the
+        // top (docs/PLAN.md: right pane).
+        let entry_changed = self.shown_entry != Some(selected);
+        self.shown_entry = Some(selected);
         let Some(book) = &mut self.book else {
             ui.label(RichText::new("no book loaded").weak());
             return;
         };
-        ScrollArea::vertical().show(ui, |ui| match book {
+        let mut area = ScrollArea::vertical();
+        if entry_changed {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, |ui| match book {
             Book::World(world) => {
                 let key = world.entries.keys().nth(selected).copied();
                 if let Some(key) = key {
@@ -1570,6 +1584,7 @@ mod tests {
             about_open: false,
             pending: None,
             new_dialog_open: false,
+            shown_entry: None,
             status: String::new(),
         }
     }
@@ -1700,6 +1715,7 @@ mod tests {
             about_open: false,
             pending: None,
             new_dialog_open: false,
+            shown_entry: None,
             status: String::new(),
         };
         app.create_new_book(BookType::World);
