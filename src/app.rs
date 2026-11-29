@@ -449,10 +449,13 @@ impl LoreApp {
     /// make the window chrome follow it (docs/PLAN.md, theme menu);
     /// applied when the effective state changes.
     ///
-    /// For System the chrome variant is driven by the detected OS
-    /// colour-scheme, same as the content: winit 0.30's X11 backend
-    /// pins `set_theme(None)` to the dark variant, so SystemDefault
-    /// would never follow the system.
+    /// For System the chrome is left entirely to the system default —
+    /// no variant property is set, so e.g. Cinnamon's mixed themes
+    /// keep their own dark titlebars. A variant forced by a previous
+    /// Light/Dark selection cannot be cleared through winit (its
+    /// X11 backend pins `set_theme(None)` to the dark variant); it
+    /// reverts on the next launch, when a fresh window starts without
+    /// the property.
     ///
     /// The chrome command itself is deferred until the window has
     /// been focused once: a SetTheme sent in the very first frame is
@@ -466,12 +469,12 @@ impl LoreApp {
             } else {
                 egui::Visuals::light()
             });
-            let chrome = if dark {
-                egui::SystemTheme::Dark
-            } else {
-                egui::SystemTheme::Light
+            // System: the chrome stays with the system default.
+            self.chrome_pending = match self.theme {
+                Theme::System => None,
+                Theme::Light => Some(egui::SystemTheme::Light),
+                Theme::Dark => Some(egui::SystemTheme::Dark),
             };
-            self.chrome_pending = Some(chrome);
             self.applied_dark = Some(dark);
         }
     }

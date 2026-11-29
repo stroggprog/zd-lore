@@ -31,12 +31,13 @@ Rust with egui/eframe. Deliberate choices:
 ## visual layout
 
 - There will be a menu bar with 'File', 'Theme' and 'Help' options
-  - the 'Theme' menu offers System / Light / Dark; the window chrome
-    follows the selection, and the choice is persisted across runs.
-    System follows the OS colour-scheme preference (the freedesktop
-    portal): winit's X11 backend pins SystemDefault to the dark
-    titlebar variant, so the app drives the variant itself from the
-    detected preference
+  - the 'Theme' menu offers System / Light / Dark, and the choice is
+    persisted across runs. Light and Dark force the window chrome to
+    match; System leaves the chrome to the system default (no theme
+    variant is set). Limitation: winit's X11 backend cannot clear a
+    variant it previously set (`set_theme(None)` pins the dark
+    variant), so a mid-session switch back to System reverts the
+    chrome only on the next launch
 - beneath the menu bar will be a gutter with a label which will display:
   - 'World' or 'Character' depending on the type of book loaded
   - either an asterisk '*' (when the book is changed) or a blank space
