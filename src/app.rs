@@ -7,7 +7,8 @@
 //! creation follows in stage 5.
 
 use crate::book::{
-    Book, BookPosition, BookType, CharacterEntry, CharacterExtensions, WorldEntry,
+    Book, BookPosition, BookType, CharacterBook, CharacterEntry, CharacterExtensions, WorldBook,
+    WorldEntry,
 };
 use clap::Parser;
 use eframe::egui::{self, CentralPanel, Modal, RichText, ScrollArea, TextEdit, ViewportCommand};
@@ -41,6 +42,7 @@ pub struct Cli {
 enum PendingAction {
     Quit,
     Open,
+    New,
 }
 
 
@@ -64,6 +66,9 @@ struct LoreApp {
     about_open: bool,
     /// An action waiting for the unsaved-changes confirmation.
     pending: Option<PendingAction>,
+    /// Whether the new-book choice dialog (world or character) is
+    /// open.
+    new_dialog_open: bool,
     /// The current status bar message.
     status: String,
 }
@@ -78,6 +83,7 @@ impl LoreApp {
             error: None,
             about_open: false,
             pending: None,
+            new_dialog_open: false,
             status: "ready".to_string(),
         };
         if let Some(path) = args.file {
@@ -144,6 +150,69 @@ impl LoreApp {
         }
     }
 
+    /// Create a new empty book of the chosen type with its seed entry
+    /// (id 0) and the specification defaults. The book is dirty from
+    /// the start and has no path until Save As (docs/PLAN.md, file
+    /// menu: New...).
+    fn create_new_book(&mut self, book_type: BookType) {
+        let book = match book_type {
+            BookType::World => Book::World(WorldBook {
+                entries: std::collections::BTreeMap::from([(
+                    0,
+                    WorldEntry {
+                        uid: 0,
+                        addMemo: true,
+                        order: 100,
+                        probability: 100,
+                        useProbability: true,
+                        depth: 4,
+                        groupWeight: 100,
+                        displayIndex: 0,
+                        ..WorldEntry::default()
+                    },
+                )]),
+                ..WorldBook::default()
+            }),
+            BookType::Character => Book::Character(CharacterBook {
+                name: None,
+                entries: vec![CharacterEntry {
+                    id: Some(0),
+                    enabled: true,
+                    insertion_order: 100,
+                    priority: Some(10),
+                    use_regex: Some(true),
+                    extensions: Some(CharacterExtensions {
+                        display_index: Some(0),
+                        probability: Some(100),
+                        useProbability: Some(true),
+                        ..CharacterExtensions::default()
+                    }),
+                    ..CharacterEntry::default()
+                }],
+                ..Default::default()
+            }),
+        };
+        let count = book.entry_count();
+        self.book = Some(book);
+        self.book_path = None;
+        self.selected = Some(0);
+        self.dirty = true;
+        self.new_dialog_open = false;
+        let type_word = match book_type {
+            BookType::World => "world",
+            BookType::Character => "character",
+        };
+        self.status = format!("new {} book ({} entry, unsaved)", type_word, count);
+    }
+
+    /// The suggested file name for Save As.
+    fn save_suggested_name(&self) -> String {
+        match self.book_display_name() {
+            name if name.is_empty() => "new book".to_string(),
+            name => name,
+        }
+    }
+
     /// The Save As dialog: pick a destination, then save there. The
     /// chosen path becomes the book's path. Returns whether the save
     /// happened (the user may refuse the dialog).
@@ -151,7 +220,7 @@ impl LoreApp {
         if self.book.is_none() {
             return false;
         }
-        let suggested = format!("{}.json", self.book_display_name());
+        let suggested = format!("{}.json", self.save_suggested_name());
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Lorebook JSON", &["json"])
             .set_file_name(&suggested)
@@ -252,7 +321,8 @@ impl LoreApp {
     }
 
     /// The gutter label: book type, dirty asterisk (or blank space),
-    /// book name, file path (docs/PLAN.md, visual layout).
+    /// book name, file path (docs/PLAN.md, visual layout). A new book
+    /// has no name or file yet.
     fn gutter_label(&self) -> String {
         let Some(book) = &self.book else {
             return String::new();
@@ -262,16 +332,16 @@ impl LoreApp {
             BookType::Character => "Character",
         };
         let asterisk = if self.dirty { "*" } else { " " };
+        let name = match self.book_display_name() {
+            name if name.is_empty() => "new book".to_string(),
+            name => name,
+        };
         let path = self
             .book_path
             .as_ref()
             .map(|path| path.display().to_string())
-            .unwrap_or_default();
-        format!(
-            "{type_word}{asterisk} {}   {}",
-            self.book_display_name(),
-            path
-        )
+            .unwrap_or_else(|| "(unsaved)".to_string());
+        format!("{type_word}{asterisk} {name}   {path}")
     }
 
     /// The status bar message.
@@ -381,6 +451,56 @@ impl LoreApp {
         }
     }
 
+    /// The new-book choice dialog: world or character
+    /// (docs/PLAN.md, file menu: New...).
+    fn new_book_modal(&mut self, ui: &mut egui::Ui) {
+        if !self.new_dialog_open {
+            return;
+        }
+        enum Choice {
+            World,
+            Character,
+            Cancel,
+        }
+        let mut choice: Option<Choice> = None;
+        let response =
+            Modal::new(ui.make_persistent_id("new_book_modal")).show(ui.ctx(), |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(4.0);
+                    ui.strong("New book");
+                    ui.label("Create a new world book or character book?");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("World book").clicked() {
+                            choice = Some(Choice::World);
+                            ui.close();
+                        }
+                        if ui.button("Character book").clicked() {
+                            choice = Some(Choice::Character);
+                            ui.close();
+                        }
+                        if ui.button("Cancel").clicked() {
+                            choice = Some(Choice::Cancel);
+                            ui.close();
+                        }
+                    });
+                    ui.add_space(4.0);
+                });
+            });
+        if response.should_close() && choice.is_none() {
+            // Escape or backdrop click counts as Cancel.
+            self.new_dialog_open = false;
+            return;
+        }
+        match choice {
+            Some(Choice::World) => self.create_new_book(BookType::World),
+            Some(Choice::Character) => self.create_new_book(BookType::Character),
+            Some(Choice::Cancel) => self.new_dialog_open = false,
+            // Nothing clicked yet: keep the dialog open.
+            None => {}
+        }
+    }
+
     /// The unsaved-changes confirmation: Save / Discard / Cancel
     /// (docs/PLAN.md, abandoning edited lorebook).
     fn confirm_modal(&mut self, ui: &mut egui::Ui) {
@@ -448,6 +568,7 @@ impl LoreApp {
         match action {
             PendingAction::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
             PendingAction::Open => self.request_open_dialog(),
+            PendingAction::New => self.new_dialog_open = true,
         }
     }
 
@@ -456,8 +577,13 @@ impl LoreApp {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                if ui.add_enabled(false, egui::Button::new("New...")).clicked() {
+                if ui.button("New...").clicked() {
                     ui.close();
+                    if self.dirty {
+                        self.pending = Some(PendingAction::New);
+                    } else {
+                        self.new_dialog_open = true;
+                    }
                 }
                 if ui.button("Open").clicked() {
                     ui.close();
@@ -1408,6 +1534,7 @@ impl eframe::App for LoreApp {
         self.about_modal(ui);
         self.error_modal(ui);
         self.confirm_modal(ui);
+        self.new_book_modal(ui);
     }
 }
 
@@ -1442,6 +1569,7 @@ mod tests {
             error: None,
             about_open: false,
             pending: None,
+            new_dialog_open: false,
             status: String::new(),
         }
     }
@@ -1557,6 +1685,66 @@ mod tests {
         // Reload and compare.
         let reloaded = Book::from_path(&path).expect("reload");
         assert_eq!(reloaded.entry_count(), 3);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn new_book_has_seed_entry_and_is_dirty() {
+        // World book: seed entry with uid 0 and the spec defaults.
+        let mut app = LoreApp {
+            book: None,
+            book_path: None,
+            selected: None,
+            dirty: false,
+            error: None,
+            about_open: false,
+            pending: None,
+            new_dialog_open: false,
+            status: String::new(),
+        };
+        app.create_new_book(BookType::World);
+        assert!(app.dirty);
+        assert!(app.book_path.is_none());
+        assert_eq!(app.selected, Some(0));
+        match &app.book {
+            Some(Book::World(world)) => {
+                let entry = world.entries.get(&0).expect("seed entry uid 0");
+                assert_eq!(entry.uid, 0);
+                assert!(entry.addMemo);
+                assert_eq!(entry.order, 100);
+                assert_eq!(entry.probability, 100);
+                assert_eq!(entry.depth, 4);
+            }
+            _ => panic!("expected world book"),
+        }
+        // The gutter marks it unsaved.
+        assert_eq!(app.gutter_label(), "World* new book   (unsaved)");
+
+        // Character book: seed entry with id 0.
+        app.create_new_book(BookType::Character);
+        assert!(app.dirty);
+        match &app.book {
+            Some(Book::Character(character)) => {
+                let entry = character.entries.first().expect("seed entry");
+                assert_eq!(entry.id, Some(0));
+                assert!(entry.enabled);
+                assert_eq!(entry.insertion_order, 100);
+                assert_eq!(entry.priority, Some(10));
+                assert_eq!(entry.use_regex, Some(true));
+            }
+            _ => panic!("expected character book"),
+        }
+        assert_eq!(app.gutter_label(), "Character* new book   (unsaved)");
+
+        // Save As (no dialog involved here) puts it on disk; reload
+        // keeps the seed entry and the format.
+        let path = std::env::temp_dir().join("zd-lore-test-new.json");
+        app.book_path = Some(path.clone());
+        app.save_to(&path);
+        assert!(!app.dirty);
+        let reloaded = Book::from_path(&path).expect("reload");
+        assert_eq!(reloaded.book_type(), BookType::Character);
+        assert_eq!(reloaded.entry_count(), 1);
         std::fs::remove_file(&path).ok();
     }
 
