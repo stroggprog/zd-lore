@@ -77,6 +77,11 @@ Rust with egui/eframe. Deliberate choices:
 - option 'Save' to save an edited book that exists on disk
   - Save is enabled only when a book is loaded/created AND modified;
     for a never-saved book, Save behaves like Save As
+  - the saved file name ends with '.<type>.json' ('chara' for
+    character books, 'world' for world books): a plain Save adjusts
+    the name if needed (switching the type after a conversion, never
+    duplicating an existing suffix); the Save As dialogue suggests
+    the suffixed name, which the user may override
 - option 'Save As...' always available when a book is loaded or a new unsaved book exists;
   saves to a folder/file of the user's choice.
 - option "Convert to world book…" / "Convert to character book…" will:

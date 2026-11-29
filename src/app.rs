@@ -136,13 +136,29 @@ impl LoreApp {
         }
     }
 
-    /// Save to a specific path, updating dirty state and status.
+    /// Save to a specific path, updating dirty state and status. A
+    /// plain save enforces the `.<type>.json` name convention
+    /// (docs/PLAN.md): the path is adjusted — switching the type
+    /// segment after a conversion, never duplicating an existing
+    /// suffix — and the book's path becomes the adjusted one.
     fn save_to(&mut self, path: &Path) {
+        let Some(book) = self.book.as_ref() else {
+            return;
+        };
+        let path = enforce_path_type(path, book.book_type());
+        self.write_book(&path);
+    }
+
+    /// Write the book to an exact path (no name adjustment); used by
+    /// both Save (after enforcing the name) and Save As (where the
+    /// user's dialogue choice is authoritative).
+    fn write_book(&mut self, path: &Path) {
         let Some(book) = self.book.as_ref() else {
             return;
         };
         match book.save_to_path(path) {
             Ok(()) => {
+                self.book_path = Some(path.to_path_buf());
                 self.dirty = false;
                 self.status =
                     format!("saved {} ({} entries)", path.display(), book.entry_count());
@@ -210,19 +226,38 @@ impl LoreApp {
         self.status = format!("new {} book ({} entry, unsaved)", type_word, count);
     }
 
-    /// The suggested file name for Save As.
+    /// The suggested file name for Save As: the book name with the
+    /// `.<type>` suffix appended (an existing type segment is not
+    /// duplicated) — docs/PLAN.md.
     fn save_suggested_name(&self) -> String {
-        match self.book_display_name() {
+        let Some(book) = self.book.as_ref() else {
+            return "new book".to_string();
+        };
+        let name = match self.book_display_name() {
             name if name.is_empty() => "new book".to_string(),
             name => name,
-        }
+        };
+        format!(
+            "{}.{}",
+            strip_type_suffix(&name),
+            type_suffix(book.book_type())
+        )
     }
 
     /// Convert the loaded book to the other format (docs/PLAN.md,
     /// conversion): the converted book replaces the in-memory one
-    /// (asterisk set if not already), and a Save As dialogue is
-    /// offered which the user can refuse.
+    /// (asterisk set if not already), the saved file name's type
+    /// segment is switched, and a Save As dialogue is offered which
+    /// the user can refuse.
     fn convert_to(&mut self, target: BookType) {
+        self.convert_in_memory(target);
+        // Offer Save As; refusing keeps the converted book in memory.
+        self.save_as_flow();
+    }
+
+    /// The in-memory part of a conversion, without the Save As offer
+    /// (kept separate so headless tests never open a dialog).
+    fn convert_in_memory(&mut self, target: BookType) {
         let Some(book) = self.book.as_ref() else {
             return;
         };
@@ -237,8 +272,11 @@ impl LoreApp {
             BookType::Character => "character",
         };
         self.status = format!("converted to {} book ({} entries)", type_word, count);
-        // Offer Save As; refusing keeps the converted book in memory.
-        self.save_as_flow();
+        // The saved file name follows the type: switch an existing
+        // `.<type>.json` segment (docs/PLAN.md).
+        if let Some(path) = self.book_path.clone() {
+            self.book_path = Some(enforce_path_type(&path, target));
+        }
     }
 
     /// The Save As dialog: pick a destination, then save there. The
@@ -259,8 +297,7 @@ impl LoreApp {
         if path.extension().is_none() {
             path.set_extension("json");
         }
-        self.book_path = Some(path.clone());
-        self.save_to(&path);
+        self.write_book(&path);
         !self.dirty
     }
 
@@ -334,16 +371,20 @@ impl LoreApp {
     }
 
     /// The name shown in the gutter: the book's own name if the format
-    /// stores one, otherwise the file name without extension.
+    /// stores one, otherwise the file name without extension. Any
+    /// `.<type>` suffix is trimmed — the gutter's first field already
+    /// displays the type (docs/PLAN.md, visual layout).
     fn book_display_name(&self) -> String {
-        if let Some(name) = self.book.as_ref().and_then(Book::book_name) {
-            return name.to_string();
-        }
-        self.book_path
-            .as_ref()
-            .and_then(|path| path.file_stem())
-            .map(|stem| stem.to_string_lossy().to_string())
-            .unwrap_or_default()
+        let name = match self.book.as_ref().and_then(Book::book_name) {
+            Some(name) => name.to_string(),
+            None => self
+                .book_path
+                .as_ref()
+                .and_then(|path| path.file_stem())
+                .map(|stem| stem.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        };
+        strip_type_suffix(&name)
     }
 
     /// The gutter label: book type, dirty asterisk (or blank space),
@@ -773,6 +814,46 @@ impl LoreApp {
             });
         });
     }
+}
+
+/// The file-name type suffix: 'world' for world books, 'chara' for
+/// character books (docs/PLAN.md).
+fn type_suffix(book_type: BookType) -> &'static str {
+    match book_type {
+        BookType::World => "world",
+        BookType::Character => "chara",
+    }
+}
+
+/// Strips an existing `.<type>` segment (either kind,
+/// case-insensitive) from a file name or book name, so the suffix is
+/// never duplicated.
+fn strip_type_suffix(name: &str) -> String {
+    let lower = name.to_lowercase();
+    for suffix in [".world", ".chara"] {
+        if lower.ends_with(suffix) {
+            return name[..name.len() - suffix.len()].to_string();
+        }
+    }
+    name.to_string()
+}
+
+/// Ensures a save path ends with `.<type>.json` (docs/PLAN.md):
+/// existing type segments are switched (e.g. after a conversion),
+/// never duplicated.
+fn enforce_path_type(path: &Path, book_type: BookType) -> PathBuf {
+    let mut stem = path
+        .file_stem()
+        .map(|stem| strip_type_suffix(&stem.to_string_lossy()))
+        .unwrap_or_default();
+    if stem.is_empty() {
+        stem = "book".to_string();
+    }
+    // Build the full file name in one go: set_extension would REPLACE
+    // an existing `.world`/`.chara` segment rather than append the
+    // `.json` after it.
+    let file_name = format!("{stem}.{}.json", type_suffix(book_type));
+    path.with_file_name(file_name)
 }
 
 /// Left-pane title helper: the title if non-empty, else the first
@@ -1684,6 +1765,11 @@ mod tests {
         let app = app_with(Book::World(sample_world()));
         // A world book has no name field; the file stem is used.
         assert_eq!(app.gutter_label(), "World  book   /tmp/book.json");
+        // A type suffix in the file name is trimmed from the display
+        // (the gutter's first field shows the type).
+        let mut app = app_with(Book::World(sample_world()));
+        app.book_path = Some(PathBuf::from("/tmp/lore.world.json"));
+        assert_eq!(app.gutter_label(), "World  lore   /tmp/lore.world.json");
     }
 
     #[test]
@@ -1730,10 +1816,16 @@ mod tests {
         let path = std::env::temp_dir().join("zd-lore-test-save.json");
         app.save_to(&path);
         assert!(!app.dirty);
-        // Reload and compare.
-        let reloaded = Book::from_path(&path).expect("reload");
+        // Reload and compare: save_to enforces the '.<type>.json'
+        // name, so the book path is the adjusted one.
+        let saved_path = app.book_path.clone().expect("path set by save");
+        assert_eq!(
+            saved_path,
+            std::env::temp_dir().join("zd-lore-test-save.chara.json")
+        );
+        let reloaded = Book::from_path(&saved_path).expect("reload");
         assert_eq!(reloaded.entry_count(), 3);
-        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&saved_path).ok();
     }
 
     #[test]
@@ -1785,16 +1877,87 @@ mod tests {
         }
         assert_eq!(app.gutter_label(), "Character* new book   (unsaved)");
 
-        // Save As (no dialog involved here) puts it on disk; reload
-        // keeps the seed entry and the format.
+        // Save As (no dialog involved here) puts it on disk; save_to
+        // enforces the '.<type>.json' name (docs/PLAN.md), so the book
+        // path becomes the adjusted name. Reload keeps the seed entry
+        // and the format.
         let path = std::env::temp_dir().join("zd-lore-test-new.json");
-        app.book_path = Some(path.clone());
         app.save_to(&path);
         assert!(!app.dirty);
-        let reloaded = Book::from_path(&path).expect("reload");
+        let saved_path = app.book_path.clone().expect("path set by save");
+        assert_eq!(
+            saved_path,
+            std::env::temp_dir().join("zd-lore-test-new.chara.json")
+        );
+        let reloaded = Book::from_path(&saved_path).expect("reload");
         assert_eq!(reloaded.book_type(), BookType::Character);
         assert_eq!(reloaded.entry_count(), 1);
-        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&saved_path).ok();
+    }
+
+    #[test]
+    fn save_name_type_suffix_rules() {
+        use std::path::Path;
+        // A plain name gains the type segment.
+        assert_eq!(
+            enforce_path_type(Path::new("/tmp/foo.json"), BookType::World),
+            PathBuf::from("/tmp/foo.world.json")
+        );
+        assert_eq!(
+            enforce_path_type(Path::new("/tmp/foo.json"), BookType::Character),
+            PathBuf::from("/tmp/foo.chara.json")
+        );
+        // An existing matching segment is not duplicated.
+        assert_eq!(
+            enforce_path_type(Path::new("/tmp/foo.world.json"), BookType::World),
+            PathBuf::from("/tmp/foo.world.json")
+        );
+        // A conversion switches the segment.
+        assert_eq!(
+            enforce_path_type(Path::new("/tmp/foo.chara.json"), BookType::World),
+            PathBuf::from("/tmp/foo.world.json")
+        );
+        assert_eq!(
+            enforce_path_type(Path::new("/tmp/foo.world.json"), BookType::Character),
+            PathBuf::from("/tmp/foo.chara.json")
+        );
+        // Case-insensitive on the existing segment.
+        assert_eq!(
+            enforce_path_type(Path::new("/tmp/Foo.WORLD.json"), BookType::World),
+            PathBuf::from("/tmp/Foo.world.json")
+        );
+        // Missing .json and bare names are handled.
+        assert_eq!(
+            enforce_path_type(Path::new("/tmp/foo.chara"), BookType::Character),
+            PathBuf::from("/tmp/foo.chara.json")
+        );
+        assert_eq!(
+            enforce_path_type(Path::new("/tmp/foo"), BookType::World),
+            PathBuf::from("/tmp/foo.world.json")
+        );
+        // Book names: suffix not duplicated, switched after conversion.
+        assert_eq!(strip_type_suffix("My Book.world"), "My Book");
+        assert_eq!(strip_type_suffix("My Book.chara"), "My Book");
+        assert_eq!(strip_type_suffix("My Book"), "My Book");
+
+        // The Save As suggestion carries the book's own type.
+        let mut app = app_with(Book::World(sample_world()));
+        assert_eq!(app.save_suggested_name(), "book.world");
+        // Convert in memory (no dialog) — the path's type segment
+        // switches and the suggestion follows the new type.
+        app.convert_in_memory(BookType::Character);
+        assert_eq!(app.save_suggested_name(), "book.chara");
+        assert_eq!(
+            app.book_path.as_deref(),
+            Some(Path::new("/tmp/book.chara.json"))
+        );
+        // A later plain Save uses the switched path.
+        app.save_to(Path::new("/tmp/book.json"));
+        assert_eq!(
+            app.book_path.as_deref(),
+            Some(Path::new("/tmp/book.chara.json"))
+        );
+        std::fs::remove_file("/tmp/book.chara.json").ok();
     }
 
     #[test]
