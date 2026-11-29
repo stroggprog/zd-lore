@@ -1155,20 +1155,20 @@ fn character_editor(ui: &mut egui::Ui, entry: &mut CharacterEntry, dirty: &mut b
         // AICC accept the integer form (0 = before char, 1 = after
         // char); only 0, 1 and the spec strings are recognised, so
         // anything else is treated as the default and is editable as
-        // such. Saving writes the specification string form.
+        // such. Saving writes the specification string form, and
+        // setting the position also sets the numerical
+        // extensions.position accordingly (docs/book_differences.md,
+        // placement handling) — extensions.position itself is not
+        // displayed, since it means the same thing.
         ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), |ui| {
             let mut value = char_position_value(entry.position.as_ref());
             if choice_row(ui, "position", &mut value, &CHAR_POSITIONS) {
                 entry.position = Some(char_position_write(value));
+                extensions.position = Some(value);
+                drop_ext_extra(extensions, &["position"]);
                 *dirty = true;
             }
         });
-        let mut value = ext_int_or(extensions, |e| e.position, &["position"]).unwrap_or(0);
-        if int_row(ui, "extensions.position", &mut value) {
-            extensions.position = Some(value);
-            drop_ext_extra(extensions, &["position"]);
-            *dirty = true;
-        }
         let mut value = ext_int_or(extensions, |e| e.depth, &["depth"]).unwrap_or(4);
         if int_row(ui, "extensions.depth", &mut value) {
             extensions.depth = Some(value);
