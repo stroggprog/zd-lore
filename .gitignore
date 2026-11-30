@@ -1,5 +1,6 @@
 .tokens
 /target
 samples/
+zips/
 makezips
 install.sh

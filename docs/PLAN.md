@@ -131,14 +131,14 @@ Rust with egui/eframe. Deliberate choices:
   (`cargo_manifest_version_stays_in_sync`) fails if the two ever drift.
 - The About dialog's "Check 4 Update" button fetches the repository's
   `Cargo.toml` from the `main` branch via
-  `http://nas3:3000/phil/zd-lore/raw/branch/main/Cargo.toml`,
-  reads the `[package]` `version` (only
+  `https://raw.githubusercontent.com/stroggprog/zd-lore/main/Cargo.toml`
+  (the GitHub upstream repo, `https://github.com/stroggprog/zd-lore`,
+  which the About dialog also links), reads the `[package]` `version`
+  (only
   that section counts; dependency sections may have their own `version`
   keys), and compares `major.minor.build` with the local version. Any
   remote triple greater than the local one is treated as a newer
   release.
-- once a github upstream repo is created, URL for the Cargo.toml will change.
-  the agent will be notified when this happens
 - The fetch runs on a background thread (ureq with rustls, 10 s global
   timeout, 64 KiB read limit) so the UI never blocks; while running the
   button shows a spinner and a re-check is ignored. The outcome is

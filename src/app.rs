@@ -631,6 +631,8 @@ impl LoreApp {
                 ui.add_space(4.0);
                 ui.label(format!("Version {}", Version::CURRENT.as_string()));
                 ui.weak("A cross-platform viewer and editor for SillyTavern and AICC lorebooks");
+                ui.add_space(4.0);
+                ui.hyperlink(crate::update::REPO_URL);
                 ui.add_space(8.0);
                 let check_button = ui.add_enabled_ui(!checking, |ui| {
                     ui.button("Check 4 Update").on_hover_text(

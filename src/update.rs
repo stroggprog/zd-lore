@@ -9,11 +9,12 @@
 use crate::version::Version;
 use std::time::Duration;
 
+/// The repository page, shown as a link in the About dialog.
+pub const REPO_URL: &str = "https://github.com/stroggprog/zd-lore";
+
 /// The raw `Cargo.toml` of the repository's `main` branch.
-/// docs/PLAN.md: once a GitHub upstream repo is created this URL will
-/// change.
 pub const CARGO_MANIFEST_URL: &str =
-    "http://nas3:3000/phil/zd-lore/raw/branch/main/Cargo.toml";
+    "https://raw.githubusercontent.com/stroggprog/zd-lore/main/Cargo.toml";
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
