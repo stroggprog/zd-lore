@@ -16,9 +16,9 @@ pub struct Version {
 
 impl Version {
     pub const CURRENT: Version = Version {
-        major: 0,
-        minor: 1,
-        build: 24,
+        major: 1,
+        minor: 0,
+        build: 25,
     };
 
     pub fn as_string(self) -> String {
