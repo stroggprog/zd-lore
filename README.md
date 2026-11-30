@@ -11,6 +11,12 @@ order and progress tracker is `docs/IMPLEMENTATION.md`.
 
 Disclaimer: this program was vibe coded.
 
+## Info and Binaries
+
+A short article about the program exists [here](https://philip-p-ide.uk/doku.php/blog/articles/software/zd-lore).
+
+Prebuilt binaries for Debian branch linux distros and Windows can be downloaded [here](https://philip-p-ide.uk/doku.php/blog/aardvaark/downloads#zd-lore)
+
 ## Features
 
 ### Viewing
